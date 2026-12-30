@@ -16,6 +16,23 @@ Follow `docs/releasing.md` for release preparation and the release-specific
 authorization rules below for publication. Documentation-only changes need link,
 formatting, and factual checks rather than Gradle builds or phone testing.
 
+## Agent skills
+
+### Issue tracker
+
+Track specs and tickets in GitHub Issues for `AldogPlays/TrailRelay`.
+See [issue tracker](docs/agents/issue-tracker.md).
+
+### Triage labels
+
+Use the five default [triage labels](docs/agents/triage-labels.md).
+A readiness label grants no Git or release approval.
+
+### Domain docs
+
+TrailRelay uses a single-context layout. Before exploring the code,
+follow the [domain documentation guide](docs/agents/domain.md).
+
 ## Core product
 
 The primary experience is:
