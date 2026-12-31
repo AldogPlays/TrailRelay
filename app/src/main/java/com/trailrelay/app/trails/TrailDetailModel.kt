@@ -1,6 +1,7 @@
 package com.trailrelay.app.trails
 
 import android.app.Application
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.AndroidViewModel
@@ -9,7 +10,7 @@ import com.trailrelay.app.trails.community.CommunityClient
 import com.trailrelay.app.trails.community.communityTrailId
 import java.util.concurrent.Executors
 
-/** Keeps a selected trail and an in-flight GPX download through Activity recreation. */
+/** Keeps a selected trail and an in-flight route save through Activity recreation. */
 class TrailDetailModel(application: Application) : AndroidViewModel(application) {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -20,7 +21,8 @@ class TrailDetailModel(application: Application) : AndroidViewModel(application)
     var localUsable = false; private set
     var entry: CatalogEntry? = null; private set
     var loading = true; private set
-    var downloading = false; private set
+    val actions get() = trailDetailActions(trail?.source, localUsable, entry != null)
+    var saving = false; private set
     var message: String? = null; private set
     private var localId: String? = null
     private var remoteId: String? = null
@@ -33,18 +35,17 @@ class TrailDetailModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refresh() {
-        if (!initialized || downloading) return
+        if (!initialized || saving) return
+        loading = true
         worker.execute {
             val result = runCatching {
-                val catalog = CommunityClient(getApplication()).cached()
-                val remote = remoteId ?: localId?.let { id ->
-                    TrailStore(getApplication()).use { it.get(id)?.remoteId }
-                }
-                val catalogEntry = catalog?.firstOrNull { it.id == remote }
                 val saved = TrailStore(getApplication()).use { store ->
-                    store.get(localId ?: remote?.let(::communityTrailId).orEmpty()).let { trail ->
-                        trail to (trail?.let { store.loadUsableGpx(it) != null } == true)
-                    }
+                    val trail = store.get(localId ?: remoteId?.let(::communityTrailId).orEmpty())
+                    trail to (trail != null && store.loadUsableGpx(trail) != null)
+                }
+                val remote = saved.first?.remoteId ?: remoteId
+                val catalogEntry = remote?.let { id ->
+                    CommunityClient(getApplication()).cached()?.firstOrNull { it.id == id }
                 }
                 saved to catalogEntry
             }
@@ -57,10 +58,10 @@ class TrailDetailModel(application: Application) : AndroidViewModel(application)
                     message = when {
                         trail == null && catalogEntry == null -> "This trail is no longer available. Return to the list and try again."
                         trail != null && !localUsable && trail?.source == TrailSource.COMMUNITY && catalogEntry != null ->
-                            "Saved GPX is missing or invalid. Download a fresh copy to repair it."
+                            "Saved GPX is missing or invalid. Choose Repair to download a fresh copy."
                         trail != null && !localUsable && trail?.source == TrailSource.COMMUNITY ->
                             "Saved GPX is missing or invalid. Open Community to refresh its catalog and repair this route."
-                        trail != null && !localUsable -> "Saved GPX is missing or invalid. Reimport this route to repair it."
+                        trail != null && !localUsable -> "Saved GPX is missing or invalid. Choose Reimport and select the original GPX file."
                         else -> null
                     }
                 }.onFailure { message = "Unable to load trail details. Try reopening this trail." }
@@ -70,20 +71,28 @@ class TrailDetailModel(application: Application) : AndroidViewModel(application)
 
     fun download() {
         val selected = entry ?: return
-        if (downloading || (trail != null && (localUsable || trail?.source != TrailSource.COMMUNITY))) return
-        downloading = true
+        val action = actions.primary
+        if (loading || action !in listOf(RouteAction.REPAIR, RouteAction.DOWNLOAD)) return
+        save("Download failed") { it.downloadIfMissing(selected, repair = action == RouteAction.REPAIR) }
+    }
+
+    fun reimport(uri: Uri) {
+        val id = localId ?: return
+        save("Reimport failed") { it.import(uri, expectedId = id) }
+    }
+
+    private fun save(failure: String, operation: (TrailStore) -> Trail) {
+        if (saving) return
+        saving = true
         message = null
         onChange?.invoke()
         worker.execute {
-            val result = runCatching {
-                TrailStore(getApplication()).use { store ->
-                    store.downloadIfMissing(selected)
-                }
-            }
+            val result = runCatching { TrailStore(getApplication()).use(operation) }
             post {
-                downloading = false
+                loading = false
+                saving = false
                 result.onSuccess { trail = it; localUsable = true; message = "Saved in My Trails." }
-                    .onFailure { message = "Download failed: ${it.message ?: "Check your connection and storage space."}" }
+                    .onFailure { message = "$failure: ${it.message ?: "Check the file and storage space."}" }
             }
         }
     }

@@ -8,13 +8,15 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 import com.trailrelay.app.trails.community.CatalogEntry
 import com.trailrelay.app.trails.community.CommunityClient
 import com.trailrelay.app.trails.community.communityTrailId
 import com.trailrelay.app.trails.community.toLocalTrail
-import com.trailrelay.app.trails.community.resolveCommunityDownload
 
 /** Call on a worker thread. GPX bytes are staged privately, validated, then published atomically. */
 class TrailStore(private val context: Context) : SQLiteOpenHelper(context, "trails.db", null, 2) {
@@ -56,8 +58,6 @@ class TrailStore(private val context: Context) : SQLiteOpenHelper(context, "trai
     fun load(trail: Trail): GpxTrack = File(context.filesDir, trail.gpxLocalPath)
         .inputStream().use(GpxParser::parse)
 
-    fun hasLocalGpx(trail: Trail): Boolean = File(context.filesDir, trail.gpxLocalPath).isFile
-
     /** Validate only when a caller must decide whether local bytes can be used or repaired. */
     fun loadUsableGpx(trail: Trail): GpxTrack? = readUsableGpx(File(context.filesDir, trail.gpxLocalPath))
 
@@ -81,95 +81,22 @@ class TrailStore(private val context: Context) : SQLiteOpenHelper(context, "trai
     fun retryRouteFileCleanup(trail: Trail): Boolean =
         get(trail.id) == null && removeStoredRouteFile(File(context.filesDir, trail.gpxLocalPath))
 
-    fun import(uri: Uri): Trail {
-        val directory = File(context.filesDir, "trails")
-        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot create trail storage.")
-        val staged = File.createTempFile("import-", ".tmp", directory)
-        try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                staged.outputStream().use { output ->
-                    val buffer = ByteArray(8192)
-                    var total = 0L
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        total += count
-                        if (total > 32L * 1024 * 1024) throw GpxException("GPX exceeds the 32 MB import limit.")
-                        digest.update(buffer, 0, count)
-                        output.write(buffer, 0, count)
-                    }
-                    output.fd.sync()
-                }
-            } ?: throw IOException("Cannot open the selected document.")
-            val track = staged.inputStream().use(GpxParser::parse)
-            val id = digest.digest().joinToString("") { "%02x".format(it) }
-            val existing = get(id)
-            val relativePath = "trails/$id.gpx"
-            val destination = File(context.filesDir, relativePath)
-            val points = track.segments.flatten()
-            val trail = existing ?: Trail(id, track.name ?: documentName(uri), track.description,
-                TrailSource.IMPORTED, relativePath, track.distanceMeters,
-                points.minOf { it.latitude }, points.minOf { it.longitude },
-                points.maxOf { it.latitude }, points.maxOf { it.longitude }, System.currentTimeMillis())
-            // Replacing with identical validated bytes also repairs a missing private file.
-            if (!staged.renameTo(destination)) throw IOException("Cannot save the GPX file.")
-            if (existing == null) {
-                try {
-                    writableDatabase.insertOrThrow("trails", null, trail.values())
-                } catch (error: Exception) {
-                    destination.delete()
-                    throw error
-                }
-            }
-            geometryDisk.write(trail, track)
-            return trail
-        } finally {
-            staged.delete()
-        }
-    }
+    fun import(uri: Uri, expectedId: String? = null): Trail = importRoute(
+        context.filesDir, expectedId, { context.contentResolver.openInputStream(uri) },
+        { documentName(uri) }, ::get, { writableDatabase.insertOrThrow("trails", null, it.values()) },
+        geometryDisk,
+    )
 
-    fun download(entry: CatalogEntry): Trail {
-        val directory = File(context.filesDir, "trails")
-        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot create trail storage.")
-        val staged = File.createTempFile("community-", ".tmp", directory)
-        var published: File? = null
-        try {
-            staged.outputStream().use {
-                CommunityClient.download(entry.gpxUrl, it)
-                it.fd.sync()
-            }
-            val track = staged.inputStream().use(GpxParser::parse)
-            val id = communityTrailId(entry.id)
-            val existing = get(id)
-            // A new filename keeps the previous GPX intact until SQLite commits the replacement.
-            val relativePath = "trails/$id-${java.util.UUID.randomUUID()}.gpx"
-            val destination = File(context.filesDir, relativePath)
-            val trail = entry.toLocalTrail(track, relativePath, System.currentTimeMillis())
-            if (!staged.renameTo(destination)) throw IOException("Cannot save the GPX file.")
-            published = destination
-            val db = writableDatabase
-            db.beginTransaction()
-            try {
-                if (existing == null) db.insertOrThrow("trails", null, trail.values())
-                else check(db.update("trails", trail.values(), "id = ? AND source = ? AND remote_id = ?",
-                    arrayOf(id, TrailSource.COMMUNITY.name, entry.id)) == 1)
-                db.setTransactionSuccessful()
-            } finally { db.endTransaction() }
-            published = null
-            existing?.let { File(context.filesDir, it.gpxLocalPath).delete() }
-            geometryDisk.write(trail, track)
-            return trail
-        } finally {
-            staged.delete()
-            published?.delete()
-        }
-    }
-
-    /** Community identity is stable across preview and detail entry points. */
-    fun downloadIfMissing(entry: CatalogEntry): Trail {
+    fun downloadIfMissing(entry: CatalogEntry, repair: Boolean): Trail {
         val existing = get(communityTrailId(entry.id))
-        return resolveCommunityDownload(existing, { loadUsableGpx(it) != null }) { download(entry) }
+        return saveCommunityRoute(context.filesDir, entry, existing, repair, geometryDisk,
+            fetch = { CommunityClient.download(entry.gpxUrl, it) }) { trail ->
+            val db = writableDatabase
+            if (existing == null) db.insertOrThrow("trails", null, trail.values())
+            else check(db.update("trails", trail.values(),
+                "id = ? AND source = ? AND remote_id = ? AND gpx_local_path = ?",
+                arrayOf(existing.id, TrailSource.COMMUNITY.name, entry.id, existing.gpxLocalPath)) == 1)
+        }
     }
 
     private fun Trail.values() = ContentValues().apply {
@@ -212,3 +139,116 @@ internal fun readUsableGpx(file: File): GpxTrack? = if (!file.isFile) null else
     try { file.inputStream().use(GpxParser::parse) } catch (_: Exception) { null }
 
 internal fun removeStoredRouteFile(file: File): Boolean = !file.exists() || file.delete()
+
+private fun stageRoute(
+    root: File,
+    prefix: String,
+    write: (FileOutputStream) -> Unit,
+    publish: (File, GpxTrack) -> Trail,
+): Trail {
+    val directory = File(root, "trails")
+    if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot create trail storage.")
+    val staged = File.createTempFile(prefix, ".tmp", directory)
+    try {
+        staged.outputStream().use { output ->
+            write(output)
+            output.fd.sync()
+        }
+        return publish(staged, staged.inputStream().use(GpxParser::parse))
+    } finally {
+        staged.delete()
+    }
+}
+
+/** A targeted reimport must match the original content identity before any file is replaced. */
+internal fun importRoute(
+    root: File,
+    expectedId: String?,
+    openDocument: () -> InputStream?,
+    documentName: () -> String,
+    lookup: (String) -> Trail?,
+    insert: (Trail) -> Unit,
+    geometryDisk: DerivedRouteCache = DerivedRouteCache(root),
+): Trail {
+    val digest = MessageDigest.getInstance("SHA-256")
+    return stageRoute(root, "import-", write = { output ->
+        openDocument()?.use { input ->
+            val buffer = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                if (total > 32L * 1024 * 1024) throw GpxException("GPX exceeds the 32 MB import limit.")
+                digest.update(buffer, 0, count)
+                output.write(buffer, 0, count)
+            }
+        } ?: throw IOException("Cannot open the selected document.")
+    }) { staged, track ->
+        val id = digest.digest().joinToString("") { "%02x".format(it) }
+        if (expectedId != null && id != expectedId) {
+            throw GpxException("Choose the original GPX file for this trail.")
+        }
+        val existing = lookup(id)
+        if (expectedId != null && existing?.source != TrailSource.IMPORTED) {
+            throw GpxException("This imported trail is no longer saved.")
+        }
+        if (existing != null && expectedId == null) {
+            if (readUsableGpx(File(root, existing.gpxLocalPath)) != null) return@stageRoute existing
+            throw GpxException("Open this trail in My Trails and choose Reimport to repair it.")
+        }
+        val relativePath = existing?.gpxLocalPath ?: "trails/$id.gpx"
+        val destination = File(root, relativePath)
+        val points = track.segments.flatten()
+        val trail = existing ?: Trail(id, track.name ?: documentName(), track.description,
+            TrailSource.IMPORTED, relativePath, track.distanceMeters,
+            points.minOf { it.latitude }, points.minOf { it.longitude },
+            points.maxOf { it.latitude }, points.maxOf { it.longitude }, System.currentTimeMillis())
+        if (!staged.renameTo(destination)) throw IOException("Cannot save the GPX file.")
+        if (existing == null) {
+            try {
+                insert(trail)
+            } catch (error: Exception) {
+                destination.delete()
+                throw error
+            }
+        }
+        geometryDisk.write(trail, track)
+        trail
+    }
+}
+
+/** Publish validated bytes under a new path. Only retire the previous file after the index switches. */
+internal fun saveCommunityRoute(
+    root: File,
+    entry: CatalogEntry,
+    existing: Trail?,
+    repair: Boolean,
+    geometryDisk: DerivedRouteCache = DerivedRouteCache(root),
+    fetch: (OutputStream) -> Unit,
+    publish: (Trail) -> Unit,
+): Trail {
+    if (existing != null) {
+        require(existing.source == TrailSource.COMMUNITY && existing.remoteId == entry.id &&
+            existing.id == communityTrailId(entry.id))
+        if (readUsableGpx(File(root, existing.gpxLocalPath)) != null) return existing
+        check(repair) { "Open this trail in My Trails and choose Repair." }
+    } else check(!repair) { "This trail is no longer saved." }
+    return stageRoute(root, "community-", fetch) { staged, track ->
+        val id = communityTrailId(entry.id)
+        // A new filename keeps the previous GPX intact until SQLite commits the replacement.
+        val relativePath = "trails/$id-${java.util.UUID.randomUUID()}.gpx"
+        val destination = File(root, relativePath)
+        val trail = entry.toLocalTrail(track, relativePath, System.currentTimeMillis())
+        if (!staged.renameTo(destination)) throw IOException("Cannot save the GPX file.")
+        try {
+            publish(trail)
+        } catch (error: Exception) {
+            destination.delete()
+            throw error
+        }
+        existing?.let { File(root, it.gpxLocalPath).delete() }
+        geometryDisk.write(trail, track)
+        trail
+    }
+}

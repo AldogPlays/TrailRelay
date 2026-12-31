@@ -20,6 +20,8 @@ import com.trailrelay.app.trails.MyTrailsActivity
 import com.trailrelay.app.trails.RouteChipState
 import com.trailrelay.app.trails.Trail
 import com.trailrelay.app.trails.TrailStore
+import com.trailrelay.app.trails.TrailSource
+import com.trailrelay.app.trails.routeStatus
 import com.trailrelay.app.trails.RouteRemovalResult
 import com.trailrelay.app.trails.fromImagery
 import com.trailrelay.app.trails.showAerialStatus
@@ -124,9 +126,11 @@ class OfflineActivity : AppCompatActivity() {
     }
 
     private fun confirmRemoveRoute(trail: Trail) {
-        val message = if (trail.source == com.trailrelay.app.trails.TrailSource.IMPORTED)
-            getString(R.string.remove_imported_route_confirmation, trail.name)
-        else getString(R.string.remove_community_route_confirmation, trail.name)
+        val message = getString(when {
+            trail.id !in routeSizes -> R.string.remove_missing_route_confirmation
+            trail.source == TrailSource.IMPORTED -> R.string.remove_imported_route_confirmation
+            else -> R.string.remove_community_route_confirmation
+        }, trail.name)
         MaterialAlertDialogBuilder(this).setTitle(R.string.remove_route).setMessage(message)
             .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.remove_route) { _, _ ->
                 worker.execute {
@@ -165,9 +169,13 @@ class OfflineActivity : AppCompatActivity() {
     private fun routeStatus(id: String?) = when {
         !trailsLoaded || trailsError -> RouteChipState.CHECKING
         id == null -> RouteChipState.UNKNOWN
-        id in usableRouteIds -> RouteChipState.SAVED
-        id in routeSizes -> RouteChipState.ERROR
-        else -> RouteChipState.MISSING
+        else -> routeStatus(trails[id], id in usableRouteIds)
+    }
+
+    private fun repairHint(trail: Trail?): String? {
+        if (trail == null || routeStatus(trail.id) != RouteChipState.NEEDS_REPAIR) return null
+        return getString(if (trail.source == TrailSource.IMPORTED) R.string.repair_import_hint
+            else R.string.repair_community_hint)
     }
 
     private fun addNewTrailRow(container: LinearLayout, trail: Trail) {
@@ -186,7 +194,7 @@ class OfflineActivity : AppCompatActivity() {
                 else R.string.offline_coverage_details))
         }
         row.findViewById<TextView>(R.id.offline_item_note).apply {
-            text = decision.error.orEmpty()
+            text = listOfNotNull(repairHint(trail), decision.error).joinToString("\n")
             visibility = if (text.isBlank()) View.GONE else View.VISIBLE
         }
         row.findViewById<TextView>(R.id.offline_item_state).setText(decision.state.label())
@@ -204,7 +212,7 @@ class OfflineActivity : AppCompatActivity() {
         row.findViewById<Button>(R.id.offline_item_pause).visibility = View.GONE
         row.findViewById<Button>(R.id.offline_item_delete).visibility = View.GONE
         row.findViewById<Button>(R.id.offline_item_remove_route).apply {
-            visibility = if (trail.id in routeSizes) View.VISIBLE else View.GONE
+            visibility = View.VISIBLE
             isEnabled = decision.state != OfflineOperationState.PREPARING
             setOnClickListener { confirmRemoveRoute(trail) }
         }
@@ -249,8 +257,7 @@ class OfflineActivity : AppCompatActivity() {
                     metadata == null -> getString(R.string.offline_unrecognized_details)
                     orphan -> getString(R.string.offline_orphaned_details)
                     metadata.trailId !in trails -> getString(R.string.route_not_saved_aerial_kept)
-                    metadata.trailId !in routeSizes -> getString(R.string.route_file_missing)
-                    else -> null
+                    else -> repairHint(trails[metadata.trailId])
                 },
                 decision.error,
             ).joinToString("\n")
@@ -283,7 +290,7 @@ class OfflineActivity : AppCompatActivity() {
             }
         }
         row.findViewById<Button>(R.id.offline_item_remove_route).apply {
-            val trail = metadata?.trailId?.let(trails::get)?.takeIf { it.id in routeSizes }
+            val trail = metadata?.trailId?.let(trails::get)
             visibility = if (trail != null) View.VISIBLE else View.GONE
             setOnClickListener { trail?.let(::confirmRemoveRoute) }
         }

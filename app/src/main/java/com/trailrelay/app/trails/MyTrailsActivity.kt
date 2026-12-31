@@ -19,6 +19,9 @@ import com.trailrelay.app.offline.OfflineDownloads
 import org.maplibre.android.MapLibre
 import java.util.Locale
 
+internal fun gpxDocumentTypes() =
+    arrayOf("application/gpx+xml", "application/xml", "text/xml", "application/octet-stream")
+
 class MyTrailsActivity : AppCompatActivity() {
     private lateinit var model: TrailLibraryModel
     private lateinit var downloads: OfflineDownloads
@@ -47,7 +50,7 @@ class MyTrailsActivity : AppCompatActivity() {
                     String.format(Locale.getDefault(), "%.2f mi", trail.distanceMeters / 1609.344)
             view.findViewById<TextView>(R.id.trail_row_location).visibility = View.GONE
             view.findViewById<Chip>(R.id.trail_row_route_chip).showRouteStatus(
-                if (trail.id in model.availableRouteIds) RouteChipState.SAVED else RouteChipState.MISSING)
+                routeStatus(trail, trail.id in model.availableRouteIds))
             view.findViewById<Chip>(R.id.trail_row_aerial_chip).showAerialStatus(
                 AerialChipState.fromImagery(imageryState(downloads, trail.id, MapMode.selected(this))),
                 MapMode.selected(this))
@@ -61,7 +64,7 @@ class MyTrailsActivity : AppCompatActivity() {
             itemAnimator = null
         }
         findViewById<Button>(R.id.import_gpx).setOnClickListener {
-            picker.launch(arrayOf("application/gpx+xml", "application/xml", "text/xml", "application/octet-stream"))
+            picker.launch(gpxDocumentTypes())
         }
         model.onChange = ::render
         render()

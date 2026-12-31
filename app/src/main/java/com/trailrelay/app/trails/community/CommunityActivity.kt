@@ -66,8 +66,7 @@ class CommunityActivity : AppCompatActivity() {
                 findViewById<Chip>(R.id.trail_row_route_chip).showRouteStatus(when {
                     model.savedError -> RouteChipState.ERROR
                     !model.savedLoaded -> RouteChipState.CHECKING
-                    entry.id in model.savedRemoteIds -> RouteChipState.SAVED
-                    else -> RouteChipState.NOT_SAVED
+                    else -> model.routeStatuses[entry.id] ?: RouteChipState.NOT_SAVED
                 })
                 findViewById<Chip>(R.id.trail_row_aerial_chip).showAerialStatus(
                     AerialChipState.fromImagery(imageryState(downloads, communityTrailId(entry.id), MapMode.selected(this@CommunityActivity))),

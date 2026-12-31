@@ -40,7 +40,7 @@ class TrailLibraryModel(application: Application) : AndroidViewModel(application
                 TrailStore(getApplication()).use { store ->
                     val imported = uri?.let(store::import)
                     val trails = store.list()
-                    Triple(trails, trails.filter(store::hasLocalGpx).map(Trail::id).toSet(), imported)
+                    Triple(trails, trails.filter { store.loadUsableGpx(it) != null }.map(Trail::id).toSet(), imported)
                 }
             }
             main.post {

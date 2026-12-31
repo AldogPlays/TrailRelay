@@ -1,6 +1,6 @@
 package com.trailrelay.app.map
 
-/** One route can be selected; a Community preview has no persisted route yet. */
+/** One route can be selected; a Community Preview is transient even when a Saved Trail needs repair. */
 sealed interface MapSelection {
     data class Saved(val trailId: String) : MapSelection
     data class Preview(val catalogId: String) : MapSelection

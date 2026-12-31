@@ -4,6 +4,8 @@ import android.app.Application
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.AndroidViewModel
+import com.trailrelay.app.trails.RouteChipState
+import com.trailrelay.app.trails.routeStatus
 import com.trailrelay.app.trails.TrailStore
 import java.util.concurrent.Executors
 
@@ -13,7 +15,7 @@ class CommunityModel(application: Application) : AndroidViewModel(application) {
     private var cleared = false
     var onChange: (() -> Unit)? = null
     var entries: List<CatalogEntry> = emptyList(); private set
-    var savedRemoteIds: Set<String> = emptySet(); private set
+    var routeStatuses: Map<String, RouteChipState> = emptyMap(); private set
     var savedLoaded = false; private set
     var savedError = false; private set
     var refreshing = true; private set
@@ -44,10 +46,11 @@ class CommunityModel(application: Application) : AndroidViewModel(application) {
     fun refreshSaved() {
         worker.execute {
             runCatching { TrailStore(getApplication()).use { store ->
-                store.list().filter { it.remoteId != null && store.loadUsableGpx(it) != null }
-                    .mapNotNull { it.remoteId }.toSet()
-            } }.onSuccess { ids -> post {
-                savedRemoteIds = ids
+                store.list().mapNotNull { trail ->
+                    trail.remoteId?.let { it to routeStatus(trail, store.loadUsableGpx(trail) != null) }
+                }.toMap()
+            } }.onSuccess { statuses -> post {
+                routeStatuses = statuses
                 savedLoaded = true
                 savedError = false
             } }.onFailure { post {

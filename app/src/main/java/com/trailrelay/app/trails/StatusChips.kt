@@ -8,7 +8,14 @@ import com.trailrelay.app.R
 import com.trailrelay.app.offline.OfflineOperationState
 import com.trailrelay.app.map.MapMode
 
-enum class RouteChipState { SAVED, NOT_SAVED, CHECKING, MISSING, UNKNOWN, ERROR }
+enum class RouteChipState { SAVED, NOT_SAVED, CHECKING, NEEDS_REPAIR, UNKNOWN, ERROR }
+
+fun routeStatus(saved: Trail?, usable: Boolean): RouteChipState = when {
+    saved == null -> RouteChipState.NOT_SAVED
+    usable -> RouteChipState.SAVED
+    else -> RouteChipState.NEEDS_REPAIR
+}
+
 enum class AerialChipState {
     OFFLINE, NOT_OFFLINE, CHECKING, PREPARING, PAUSING, RESUMING, DOWNLOADING, INCOMPLETE, ERROR, UNKNOWN, DELETING;
     companion object
@@ -35,7 +42,7 @@ fun Chip.showRouteStatus(state: RouteChipState) {
         RouteChipState.SAVED -> Pill(R.string.chip_route_saved, R.drawable.ic_status_check, Tone.COMPLETE)
         RouteChipState.NOT_SAVED -> Pill(R.string.chip_get_route, R.drawable.ic_status_download, Tone.NEUTRAL)
         RouteChipState.CHECKING -> Pill(R.string.chip_route_checking, R.drawable.ic_status_clock, Tone.ACTIVE)
-        RouteChipState.MISSING -> Pill(R.string.chip_route_missing, R.drawable.ic_status_warning, Tone.ERROR)
+        RouteChipState.NEEDS_REPAIR -> Pill(R.string.needs_repair, R.drawable.ic_status_warning, Tone.ERROR)
         RouteChipState.UNKNOWN -> Pill(R.string.chip_route_unknown, R.drawable.ic_status_warning, Tone.ERROR)
         RouteChipState.ERROR -> Pill(R.string.chip_route_error, R.drawable.ic_status_warning, Tone.ERROR)
     }

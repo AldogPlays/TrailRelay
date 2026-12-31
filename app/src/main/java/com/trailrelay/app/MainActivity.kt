@@ -65,13 +65,17 @@ import com.trailrelay.app.trails.TrailSource
 import com.trailrelay.app.trails.TrailStore
 import com.trailrelay.app.trails.fromImagery
 import com.trailrelay.app.trails.endpoints
+import com.trailrelay.app.trails.gpxDocumentTypes
 import com.trailrelay.app.trails.showAerialStatus
 import com.trailrelay.app.trails.showRouteStatus
 import com.trailrelay.app.trails.community.CatalogEntry
 import com.trailrelay.app.trails.community.CommunityActivity
 import com.trailrelay.app.trails.community.CommunityClient
 import com.trailrelay.app.trails.community.communityTrailId
-import com.trailrelay.app.trails.community.resolveMapGeometry
+import com.trailrelay.app.trails.MapGeometry
+import com.trailrelay.app.trails.openSaved
+import com.trailrelay.app.trails.resolveMapGeometry
+import com.trailrelay.app.trails.routeStatus
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -99,6 +103,7 @@ class MainActivity : AppCompatActivity() {
     private var selectedTrail: Trail? = null
     private var selectedEntry: CatalogEntry? = null
     private var selectedTrack: GpxTrack? = null
+    private var previewStatus = RouteChipState.CHECKING
     private var previewMessage: String? = null
     private var busy = false
     private var routeOperation = RouteOperation.NONE
@@ -298,7 +303,7 @@ class MainActivity : AppCompatActivity() {
             TopDestination.COMMUNITY -> destination.launch(Intent(this, CommunityActivity::class.java))
             TopDestination.OFFLINE -> destination.launch(Intent(this, OfflineActivity::class.java))
             TopDestination.SETTINGS -> destination.launch(Intent(this, SettingsActivity::class.java))
-            null -> picker.launch(arrayOf("application/gpx+xml", "application/xml", "text/xml", "application/octet-stream"))
+            null -> picker.launch(gpxDocumentTypes())
         }
     }
 
@@ -361,6 +366,7 @@ class MainActivity : AppCompatActivity() {
         if (browseLoading) { browseAgain = true; return }
         browseLoading = true
         val request = ++browseRequest
+        val selectionAtStart = trailRequest
         val started = Perf.start()
         browseWorker.execute {
             val result = runCatching {
@@ -373,6 +379,16 @@ class MainActivity : AppCompatActivity() {
                         val ids = trails.map { it.id }.toSet()
                         browseInfo = trails.associateBy(Trail::id)
                         browseTracks = browseTracks.filterKeys { it in ids }
+                        if (selectionAtStart == trailRequest && !busy) {
+                            val current = selection.selection
+                            if (current is MapSelection.Saved && current.trailId !in ids) clearSelection()
+                            if (current is MapSelection.Preview && previewStatus == RouteChipState.NEEDS_REPAIR &&
+                                communityTrailId(current.catalogId) !in ids) {
+                                previewStatus = RouteChipState.NOT_SAVED
+                                previewMessage = null
+                                renderCard()
+                            }
+                        }
                         trailMap.showBrowseTrails(browseTracks)
                     }
                 }
@@ -393,19 +409,11 @@ class MainActivity : AppCompatActivity() {
                                         browseTracks = browseTracks + (trail.id to track)
                                         trailMap.showBrowseTrails(browseTracks)
                                     }
-                                    val current = selection.selection
-                                    if (current is MapSelection.Preview && trail.id == communityTrailId(current.catalogId)) {
-                                        selection.saved(trail.id)
-                                        selectedTrail = trail
-                                        selectedTrack = track
-                                        previewMessage = null
-                                        trailMap.showTrail(trail, track, false)
-                                        renderCard()
-                                    }
                                 } else {
                                     browseTracks = browseTracks - trail.id
                                     trailMap.showBrowseTrails(browseTracks)
                                 }
+                                if (selectionAtStart == trailRequest) refreshSelectedRoute(trail, track)
                                 remaining--
                                 if (remaining == 0) finishBrowse(request, started)
                             }
@@ -414,7 +422,13 @@ class MainActivity : AppCompatActivity() {
                 }
                 val entries = CommunityClient(applicationContext).cached().orEmpty()
                 runOnUiThread {
-                    if (!isDestroyed && request == browseRequest) catalogInfo = entries.associateBy(CatalogEntry::id)
+                    if (!isDestroyed && request == browseRequest) {
+                        catalogInfo = entries.associateBy(CatalogEntry::id)
+                        if (selection.selection is MapSelection.Saved) {
+                            selectedEntry = selectedTrail?.remoteId?.let(catalogInfo::get)
+                            renderCard()
+                        }
+                    }
                 }
             }
             result.onFailure {
@@ -426,6 +440,29 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    /** Reconcile a Route File repaired or damaged while Trail Details was open. */
+    private fun refreshSelectedRoute(trail: Trail, track: GpxTrack?) {
+        when (val current = selection.selection) {
+            is MapSelection.Saved -> {
+                if (busy || current.trailId != trail.id || selectedTrack === track) return
+            }
+            is MapSelection.Preview -> {
+                if (track == null || trail.id != communityTrailId(current.catalogId)) return
+                if (routeOperation == RouteOperation.DOWNLOAD || previewStatus == RouteChipState.CHECKING) return
+                ++trailRequest
+                busy = false
+                routeOperation = RouteOperation.NONE
+                selection.saved(trail.id)
+            }
+            null -> return
+        }
+        selectedTrail = trail
+        selectedTrack = track
+        previewMessage = null
+        if (track == null) trailMap.beginSelection() else trailMap.showTrail(trail, track, false)
+        renderCard()
     }
 
     private fun finishBrowse(request: Int, started: Long) {
@@ -481,37 +518,31 @@ class MainActivity : AppCompatActivity() {
         trailMap.beginSelection()
         renderCard()
         val request = ++trailRequest
-        fun publish(result: Result<Triple<Trail, GpxTrack, CatalogEntry?>>) {
+        fun publish(geometry: MapGeometry?) {
             runOnUiThread {
                 if (!isDestroyed && request == trailRequest) {
                     busy = false
                     routeOperation = RouteOperation.NONE
-                    result.onSuccess { (trail, track, entry) ->
-                        selectedTrail = trail
-                        selectedEntry = entry
-                        selectedTrack = track
-                        trailMap.showTrail(trail, track, fit)
-                        renderCard()
-                    }.onFailure {
+                    if (geometry == null) {
                         clearSelection()
                         Toast.makeText(this, R.string.trail_open_failed, Toast.LENGTH_LONG).show()
+                    } else {
+                        selectedTrail = geometry.trail
+                        selectedEntry = geometry.trail.remoteId?.let(catalogInfo::get)
+                        selectedTrack = geometry.track
+                        geometry.track?.let { trailMap.showTrail(geometry.trail, it, fit) }
+                        renderCard()
                     }
                 }
             }
         }
-        // Metadata reads are independent of Community networking; GPX completion never blocks this lane.
+        // Metadata reads are independent of Community networking. Keep this lane free during parsing.
         browseWorker.execute {
             runCatching {
-                val trail = TrailStore(applicationContext).use { store ->
-                    val saved = store.get(id) ?: error("Trail record is missing")
-                    check(store.hasLocalGpx(saved)) { "Local route geometry is unavailable" }
-                    saved
-                }
-                val entry = CommunityClient(applicationContext).cached()?.firstOrNull { it.id == trail.remoteId }
-                geometryCache.request(trail).whenComplete { track, error ->
-                    publish(if (error == null) Result.success(Triple(trail, track, entry)) else Result.failure(error))
-                }
-            }.onFailure { publish(Result.failure(it)) }
+                val trail = TrailStore(applicationContext).use { it.get(id) }
+                if (trail == null) publish(null)
+                else geometryCache.openSaved(trail).whenComplete { geometry, _ -> publish(geometry) }
+            }.onFailure { publish(null) }
         }
     }
 
@@ -524,7 +555,6 @@ class MainActivity : AppCompatActivity() {
         previewMessage = null
         downloadFailed = false
         trailMap.beginSelection()
-        renderCard()
         loadPreview(fit)
     }
 
@@ -532,48 +562,40 @@ class MainActivity : AppCompatActivity() {
         val current = selection.selection as? MapSelection.Preview ?: return
         val request = ++trailRequest
         busy = true
+        previewStatus = RouteChipState.CHECKING
         routeOperation = RouteOperation.PREVIEW
         previewMessage = null
         renderCard()
         worker.execute {
             val result = runCatching {
-                val entry = CommunityClient(applicationContext).cached()?.firstOrNull { it.id == current.catalogId }
-                    ?: error("Community trail information is unavailable. Open Community to refresh its catalog.")
-                runOnUiThread {
-                    if (!isDestroyed && request == trailRequest) { selectedEntry = entry; renderCard() }
+                val saved = TrailStore(applicationContext).use { it.get(communityTrailId(current.catalogId)) }
+                resolveMapGeometry(saved, geometryCache, {
+                    runOnUiThread {
+                        if (!isDestroyed && request == trailRequest) {
+                            previewStatus = routeStatus(saved, false)
+                            selectedTrail = saved
+                        }
+                    }
+                    CommunityClient(applicationContext).cached()?.firstOrNull { it.id == current.catalogId }
+                }) { entry ->
+                    runOnUiThread {
+                        if (!isDestroyed && request == trailRequest) { selectedEntry = entry; renderCard() }
+                    }
+                    val bytes = ByteArrayOutputStream().also { CommunityClient.download(entry.gpxUrl, it) }
+                    bytes.toByteArray().inputStream().use(GpxParser::parse)
                 }
-                val (local, track) = TrailStore(applicationContext).use { store ->
-                    val saved = store.get(communityTrailId(entry.id))
-                    val localTrack = saved?.let { runCatching { geometryCache.request(it).get() }.getOrNull() }
-                    val geometry = resolveMapGeometry(TrailSource.COMMUNITY, localTrack != null,
-                        { checkNotNull(localTrack) }, {
-                            val bytes = ByteArrayOutputStream().also {
-                                CommunityClient.download(entry.gpxUrl, it)
-                            }.toByteArray()
-                            bytes.inputStream().use(GpxParser::parse)
-                        })
-                    (saved?.takeIf { localTrack != null }?.let { it to geometry }) to geometry
-                }
-                val trail = local?.first ?: run {
-                    val parsed = track
-                    val points = parsed.segments.flatten()
-                    Trail(communityTrailId(entry.id), entry.name, entry.description, TrailSource.COMMUNITY,
-                        "", parsed.distanceMeters, points.minOf { it.latitude }, points.minOf { it.longitude },
-                        points.maxOf { it.latitude }, points.maxOf { it.longitude }, 0L, entry.id)
-                }
-                Triple(entry, trail, track) to (local != null)
             }
             runOnUiThread {
                 if (!isDestroyed && request == trailRequest) {
                     busy = false
                     routeOperation = RouteOperation.NONE
-                    result.onSuccess { (data, saved) ->
-                        val (entry, trail, track) = data
-                        selectedEntry = entry
+                    result.onSuccess { (trail, track, status, preview) ->
+                        previewStatus = status
+                        selectedEntry = preview ?: trail.remoteId?.let(catalogInfo::get)
                         selectedTrail = trail
                         selectedTrack = track
-                        if (saved) selection.saved(trail.id)
-                        trailMap.showTrail(trail, track, fit)
+                        if (preview == null) selection.saved(trail.id)
+                        if (track != null) trailMap.showTrail(trail, track, fit)
                         renderCard()
                     }.onFailure {
                         previewMessage = getString(R.string.preview_failed, it.message ?: getString(R.string.check_connection))
@@ -587,6 +609,7 @@ class MainActivity : AppCompatActivity() {
     private fun downloadPreview() {
         val entry = selectedEntry ?: return
         selectedTrack ?: return
+        val repair = previewStatus == RouteChipState.NEEDS_REPAIR
         val request = ++trailRequest
         busy = true
         routeOperation = RouteOperation.DOWNLOAD
@@ -595,7 +618,7 @@ class MainActivity : AppCompatActivity() {
         renderCard()
         worker.execute {
             val result = runCatching { TrailStore(applicationContext).use { store ->
-                store.downloadIfMissing(entry).let { it to geometryCache.request(it).get() }
+                store.downloadIfMissing(entry, repair).let { it to geometryCache.request(it).get() }
             } }
             runOnUiThread {
                 if (!isDestroyed && request == trailRequest) {
@@ -644,6 +667,12 @@ class MainActivity : AppCompatActivity() {
         if (current == null) return
         val preview = current is MapSelection.Preview
         val trail = selectedTrail
+        val routeState = when {
+            busy -> RouteChipState.CHECKING
+            preview -> previewStatus
+            else -> routeStatus(trail, selectedTrack != null)
+        }
+        val needsRepair = routeState == RouteChipState.NEEDS_REPAIR
         val entry = selectedEntry
         val trailId = if (current is MapSelection.Preview) communityTrailId(current.catalogId) else trail?.id
         val control = trailId?.let { offline.control(it, mapMode, !preview && selectedTrack != null) }
@@ -659,8 +688,11 @@ class MainActivity : AppCompatActivity() {
             .joinToString(" · ")
         findViewById<TextView>(R.id.selection_summary_status).apply {
             text = when {
+                needsRepair -> getString(R.string.needs_repair)
+                routeOperation == RouteOperation.PREVIEW -> getString(R.string.loading_preview)
+                routeOperation == RouteOperation.DOWNLOAD -> getString(R.string.downloading_route)
                 preview -> getString(R.string.preview_not_saved_short)
-                entry != null && trail != null -> getString(R.string.route_saved_summary)
+                trail != null -> getString(R.string.route_saved_summary)
                 routeOperation == RouteOperation.OPENING -> getString(R.string.loading_trail)
                 else -> ""
             }
@@ -684,12 +716,7 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.selection_description_section).visibility =
             findViewById<TextView>(R.id.selection_description).visibility
-        findViewById<Chip>(R.id.selection_route_chip).showRouteStatus(when {
-            busy -> RouteChipState.CHECKING
-            preview -> RouteChipState.NOT_SAVED
-            trail != null -> RouteChipState.SAVED
-            else -> RouteChipState.CHECKING
-        })
+        findViewById<Chip>(R.id.selection_route_chip).showRouteStatus(routeState)
         findViewById<Chip>(R.id.selection_aerial_chip).showAerialStatus(
             AerialChipState.fromImagery(offlineState), mapMode)
         findViewById<TextView>(R.id.selection_message).apply {
@@ -697,7 +724,12 @@ class MainActivity : AppCompatActivity() {
                 RouteOperation.OPENING -> getString(R.string.loading_trail)
                 RouteOperation.PREVIEW -> getString(R.string.loading_preview)
                 RouteOperation.DOWNLOAD -> getString(R.string.downloading_trail)
-                RouteOperation.NONE -> previewMessage ?: if (preview) getString(R.string.preview_not_saved) else ""
+                RouteOperation.NONE -> previewMessage ?: when {
+                    needsRepair && preview -> getString(R.string.preview_needs_repair)
+                    needsRepair -> getString(R.string.repair_in_details)
+                    preview -> getString(R.string.preview_not_saved)
+                    else -> ""
+                }
             }
             visibility = if (text.isBlank()) View.GONE else View.VISIBLE
         }
@@ -724,11 +756,13 @@ class MainActivity : AppCompatActivity() {
         val primary = findViewById<Button>(R.id.selection_action)
         val retainedMap = findViewById<Button>(R.id.selection_retained_map)
         retainedMap.visibility = if (preview && offlineItem != null) View.VISIBLE else View.GONE
-        primary.visibility = if (preview || trail != null) View.VISIBLE else View.GONE
+        primary.visibility = if (preview || trail != null && (!needsRepair || offlineItem != null))
+            View.VISIBLE else View.GONE
         if (preview) {
             primary.setText(when {
                 routeOperation == RouteOperation.DOWNLOAD -> R.string.downloading_route
                 selectedTrack == null -> R.string.retry_preview
+                needsRepair -> R.string.repair_route
                 downloadFailed -> R.string.retry_download
                 else -> R.string.download_trail
             })

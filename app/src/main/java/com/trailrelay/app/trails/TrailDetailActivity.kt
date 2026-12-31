@@ -9,6 +9,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.ViewModelProvider
 import com.trailrelay.app.R
@@ -31,7 +32,10 @@ import java.util.Locale
 class TrailDetailActivity : AppCompatActivity() {
     private lateinit var model: TrailDetailModel
     private lateinit var downloads: OfflineDownloads
-    private var wasDownloadingRoute = false
+    private val reimport = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(model::reimport)
+    }
+    private var wasSavingRoute = false
     private var renderedFields: List<Pair<String, String>> = emptyList()
     private val offlineListener: () -> Unit = { render() }
     private val mapMode get() = MapMode.selected(this)
@@ -44,10 +48,15 @@ class TrailDetailActivity : AppCompatActivity() {
         model = ViewModelProvider(this)[TrailDetailModel::class.java]
         model.initialize(intent.getStringExtra(EXTRA_LOCAL_ID), intent.getStringExtra(EXTRA_CATALOG_ID))
         findViewById<Button>(R.id.detail_primary).setOnClickListener {
-            model.trail?.takeIf { model.localUsable }?.let {
-                setResult(RESULT_OK, Intent().putExtra(MyTrailsActivity.EXTRA_TRAIL_ID, it.id))
-                finish()
-            } ?: model.download()
+            when (model.actions.primary) {
+                RouteAction.OPEN_MAP -> model.trail?.let {
+                    setResult(RESULT_OK, Intent().putExtra(MyTrailsActivity.EXTRA_TRAIL_ID, it.id))
+                    finish()
+                }
+                RouteAction.REIMPORT -> reimport.launch(gpxDocumentTypes())
+                RouteAction.REPAIR, RouteAction.DOWNLOAD -> model.download()
+                null -> Unit
+            }
         }
         findViewById<Button>(R.id.detail_preview).setOnClickListener {
             model.entry?.let { entry ->
@@ -71,13 +80,12 @@ class TrailDetailActivity : AppCompatActivity() {
         val trail = model.trail
         val entry = model.entry
         val routeReady = trail != null && model.localUsable
-        val actions = trailDetailActions(routeReady, model.downloading)
-        val canDownload = actions.downloadTrail && entry != null && (trail == null ||
-            (trail.source == TrailSource.COMMUNITY && !model.localUsable))
-        if (wasDownloadingRoute && !model.downloading && trail != null) {
+        val actions = model.actions
+        val reimporting = model.saving && actions.primary == RouteAction.REIMPORT
+        if (wasSavingRoute && !model.saving && routeReady) {
             Snackbar.make(findViewById(R.id.detail_root), R.string.route_saved_snackbar, Snackbar.LENGTH_SHORT).show()
         }
-        wasDownloadingRoute = model.downloading
+        wasSavingRoute = model.saving
         val name = entry?.name ?: trail?.name
         findViewById<TextView>(R.id.detail_name).text = name ?: getString(R.string.trail_details)
         findViewById<TextView>(R.id.detail_source).text = when {
@@ -86,19 +94,18 @@ class TrailDetailActivity : AppCompatActivity() {
             else -> ""
         }
         findViewById<TextView>(R.id.detail_status).text = when {
-            model.downloading -> getString(R.string.downloading_trail)
+            reimporting -> getString(R.string.reimporting)
+            model.saving -> getString(R.string.downloading_trail)
             model.loading -> getString(R.string.loading_trail)
             else -> ""
         }
         findViewById<TextView>(R.id.detail_status).visibility =
-            if (model.downloading || model.loading) View.VISIBLE else View.GONE
+            if (model.saving || model.loading) View.VISIBLE else View.GONE
         findViewById<View>(R.id.detail_status_chips).visibility =
             if (trail != null || entry != null) View.VISIBLE else View.GONE
         findViewById<Chip>(R.id.detail_route_chip).showRouteStatus(when {
-            model.downloading || model.loading -> RouteChipState.CHECKING
-            routeReady -> RouteChipState.SAVED
-            trail != null -> RouteChipState.MISSING
-            entry != null -> RouteChipState.NOT_SAVED
+            model.saving || model.loading -> RouteChipState.CHECKING
+            trail != null || entry != null -> routeStatus(trail, routeReady)
             else -> RouteChipState.ERROR
         })
         val statusTrailId = trail?.id ?: entry?.id?.let(::communityTrailId)
@@ -136,22 +143,24 @@ class TrailDetailActivity : AppCompatActivity() {
             visibility = if (text.isBlank()) View.GONE else View.VISIBLE
         }
         findViewById<LinearProgressIndicator>(R.id.detail_progress).visibility =
-            if (model.loading || model.downloading) View.VISIBLE else View.GONE
+            if (model.loading || model.saving) View.VISIBLE else View.GONE
         val packageItem = control?.item
         findViewById<Button>(R.id.detail_primary).apply {
             text = getString(when {
                 routeReady -> R.string.open_map
-                model.downloading -> R.string.downloading_route
-                trail != null -> R.string.retry_download
+                reimporting -> R.string.reimporting
+                model.saving -> R.string.downloading_route
+                actions.primary == RouteAction.REIMPORT -> R.string.reimport
+                actions.primary == RouteAction.REPAIR -> R.string.repair_route
                 model.message?.startsWith("Download failed:") == true -> R.string.retry_download
                 else -> R.string.download_trail
             })
-            visibility = if (actions.openMap || canDownload || model.downloading) View.VISIBLE else View.GONE
-            isEnabled = !model.downloading && !model.loading
+            visibility = if (actions.primary != null || model.saving) View.VISIBLE else View.GONE
+            isEnabled = !model.saving && !model.loading
         }
         findViewById<Button>(R.id.detail_preview).apply {
-            visibility = if (entry != null && trail == null) View.VISIBLE else View.GONE
-            isEnabled = !model.loading && !model.downloading
+            visibility = if (actions.preview) View.VISIBLE else View.GONE
+            isEnabled = !model.loading && !model.saving
         }
         findViewById<TextView>(R.id.detail_offline_state).apply {
             val error = control?.decision?.error
