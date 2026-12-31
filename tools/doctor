@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+. ./tools/android-env
 
 fail() {
     echo "$*" >&2

@@ -1,0 +1,10 @@
+# Read literal paths only. A caller's explicit environment takes precedence.
+if [ -f .env.android ]; then
+    while IFS= read -r setting || [ -n "$setting" ]; do
+        case "$setting" in
+            JAVA_HOME=*) export JAVA_HOME="${JAVA_HOME:-${setting#*=}}" ;;
+            ANDROID_HOME=*) export ANDROID_HOME="${ANDROID_HOME:-${setting#*=}}" ;;
+            GRADLE_USER_HOME=*) export GRADLE_USER_HOME="${GRADLE_USER_HOME:-${setting#*=}}" ;;
+        esac
+    done <.env.android
+fi

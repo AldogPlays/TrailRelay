@@ -8,6 +8,9 @@ Mention unrelated improvements separately.
 ## Where to start
 
 - Before exploring code, follow the [domain guide](docs/agents/domain.md).
+- For implementation, including the implement skill, follow the
+  [TrailRelay workflow](docs/agents/implementation.md) for test scope,
+  focused checks and review of the working tree before Git approval.
 - Track specs and tickets in GitHub Issues for `AldogPlays/TrailRelay`. Follow
   the [issue workflow](docs/agents/issue-tracker.md) and the five
   [triage labels](docs/agents/triage-labels.md). Readiness grants no Git or
@@ -77,13 +80,16 @@ no additional Git approval. Commit partial work only on explicit request.
    with expected results. State Git status and readiness to commit.
 2. When device checks apply, wait for the developer's results or explicit
    approval of the completed milestone. Inspect status and diff again. Describe
-   the exact Git actions and wait for explicit approval. A simple yes to that
+   the exact Git actions and include any proposed resolution comments and
+   ticket closures in the same approval request. A simple yes to that
    description suffices. Do not repeatedly ask during implementation.
 3. After approval inspect status and diff first. Perform only approved actions.
    The usual sequence is commit the milestone branch, switch to `main`, merge,
    push `main`, create and push a milestone tag if warranted, then delete the
    completed local branch. Inspect existing milestone tags to choose the next
    number automatically. Keep milestone tags distinct from version tags.
+   After confirming the push on GitHub, complete approved
+   [ticket closures](docs/agents/issue-tracker.md#closing-implemented-tickets).
 
 Never force-push or rewrite published history. Amending an already pushed commit
 or deleting remote branches or tags requires a specific explicit request.

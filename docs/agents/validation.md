@@ -3,6 +3,9 @@
 Use the repository root. Follow [setup and local checks](../../README.md#building)
 for SDK installation, the optional hook and the expected debug APK.
 [AGENTS.md](../../AGENTS.md) controls device and Git authorization.
+The doctor, verification command and pre-push hook use the same optional
+`.env.android` settings as `./tools/gradle`. Keep them in this checkout
+and use persistent paths outside temporary directories.
 
 ## Choose the check
 
@@ -10,11 +13,11 @@ for SDK installation, the optional hook and the expected debug APK.
 | --- | --- |
 | Documentation only | Resolve links, verify claims against the repository and check formatting and whitespace. |
 | Local setup | `./tools/doctor` checks JDK 17, the SDK platform and executables, then asks the wrapper to configure the app. |
-| Kotlin iteration | `./gradlew :app:compileDebugKotlin` and a focused test such as `./gradlew :app:testDebugUnitTest --tests '*RasterStyleConfigTest'`. |
-| Resources, manifest or Gradle | `./gradlew :app:assembleDebug` or the full verification below. |
+| Kotlin iteration | `./tools/gradle :app:compileDebugKotlin` and a focused test such as `./tools/gradle :app:testDebugUnitTest --tests '*MapSelectionStateTest'`. |
+| Resources, manifest or Gradle | `./tools/gradle :app:assembleDebug` or the full verification below. |
 | Shell commands and hook | `./tools/test-commands` runs isolated success and failure cases. |
 | Milestone | `./tools/verify` checks working and staged diffs, unit tests, lint and debug assembly. Inspect new untracked files separately. |
-| Release preparation | Also run `./gradlew :app:assembleRelease` and follow [releasing](../releasing.md). |
+| Release preparation | Also run `./tools/gradle :app:assembleRelease` and follow [releasing](../releasing.md). |
 
 With cached dependencies, `./tools/verify --offline` keeps Gradle offline.
 The diagnostic tries `aapt2 version` from the SDK. On hosts such as NixOS,
@@ -31,7 +34,7 @@ review any proposed additions individually. See `app/build/reports/lint-results-
 ## Online map check
 
 For an outage investigation or tile source change, run
-`./gradlew :app:checkUsgs` with network access. It samples Yosemite Valley
+`./tools/gradle :app:checkUsgs` with network access. It samples Yosemite Valley
 once per distinct tile URL, reports failures together and rejects undecodable
 or incorrectly sized images. Compare the failing URL with the bundled style.
 A timeout may be local. Check service metadata before concluding retirement.

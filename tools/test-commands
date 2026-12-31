@@ -37,7 +37,8 @@ export JAVA_HOME="$work/jdk"
 mkdir -p "$JAVA_HOME/bin"
 printf '%s\n' '#!/bin/sh' 'echo javac 17.0.20' >"$JAVA_HOME/bin/javac"
 chmod +x "$JAVA_HOME/bin/javac"
-printf '%s\n' '#!/bin/sh' 'echo "$@" >invocation' 'exit "${GRADLE_RESULT:-0}"' >gradlew
+printf '%s\n' '#!/bin/sh' 'echo "$@" >invocation' 'echo "$GRADLE_USER_HOME" >gradle-home' \
+    'exit "${GRADLE_RESULT:-0}"' >gradlew
 chmod +x gradlew
 expect_failure "Gradle could not configure" env GRADLE_RESULT=1 ./tools/doctor
 
@@ -45,13 +46,25 @@ expect_failure "Gradle could not configure" env GRADLE_RESULT=1 ./tools/doctor
 ./tools/doctor >output 2>&1
 grep -Fq 'Cannot run SDK aapt2' output
 
+# A fresh non-interactive shell can use project settings, including paths with spaces.
+printf 'JAVA_HOME=%s\nANDROID_HOME=%s\nGRADLE_USER_HOME=%s\n' \
+    "$JAVA_HOME" "$work/local sdk" "$work/gradle cache" >.env.android
+echo 'OTHER=$(touch executed)' >>.env.android
+mv local.properties local.properties.saved
+env -i PATH="$PATH" ./tools/doctor >output 2>&1 || { cat output; exit 1; }
+[ ! -e executed ]
+expect_failure 'JDK 17' env JAVA_HOME="$work/missing" ANDROID_HOME="$work/local sdk" ./tools/doctor
+mv local.properties.saved local.properties
+
 # The verification path must never request the live USGS task.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 export LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 git init --quiet
 tasks=':app:testDebugUnitTest :app:lintDebug :app:assembleDebug'
+unset GRADLE_USER_HOME
 ./tools/verify --offline
 grep -Fxq "$tasks --offline" invocation
+grep -Fxq "$work/gradle cache" gradle-home
 
 if GRADLE_RESULT=1 ./tools/verify; then
     echo "Verification ignored a failed build" >&2
@@ -73,8 +86,10 @@ git -c user.name=Test -c user.email=test@example.com commit -qm fixture
 head=$(git rev-parse HEAD)
 echo "refs/heads/test $head refs/heads/test $head" >refs
 echo none >invocation
-.githooks/pre-push origin <refs
+git config --local core.hooksPath .githooks
+git hook run --to-stdin=refs pre-push -- origin
 grep -Fxq "$tasks" invocation
+grep -Fxq "$work/gradle cache" gradle-home
 if GRADLE_RESULT=1 .githooks/pre-push origin <refs; then
     echo "Hook allowed a failed build" >&2
     exit 1

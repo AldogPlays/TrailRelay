@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+. ./tools/android-env
+exec ./gradlew "$@"

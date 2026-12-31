@@ -10,7 +10,9 @@ in a session, verify that `gh repo view --json nameWithOwner` returns
 
 - Publish a spec or ticket with `gh issue create --title "..." --body-file body.md`.
   Use the path to the prepared Markdown file.
-- Fetch a ticket with `gh issue view N --json number,title,body,labels,comments,blockedBy`.
+- Fetch a ticket with `gh issue view N --json number,title,body,labels,comments,blockedBy,parent,state`.
+  Read its parent for shared decisions and testing scope. Check the state of
+  each blocker because GitHub retains links to closed issues.
 - List open work with `gh issue list --state open`. Filter with `--label` as needed.
 - Link a ticket to its spec with `--parent P` at creation or
   `gh issue edit P --add-sub-issue N` afterward.
@@ -21,8 +23,19 @@ in a session, verify that `gh repo view --json nameWithOwner` returns
   at the top of the ticket as applicable.
 - Apply [triage labels](triage-labels.md) with `gh issue edit N`
   using `--add-label` and `--remove-label`.
-- Post the resolution with `gh issue comment N --body-file resolution.md`
-  before running `gh issue close N`.
+
+## Closing implemented tickets
+
+Follow the [handoff](../../AGENTS.md#handoff-and-authorization). Confirm
+the pushed commit with `git ls-remote origin refs/heads/main`. For each
+approved ticket, summarize the change, commit, checks actually run and any
+remaining device checks in a temporary Markdown file.
+
+1. Post the resolution with `gh issue comment N --body-file resolution.md`.
+2. Once the comment succeeds, run `gh issue close N --reason completed`.
+3. Verify closure with `gh issue view N --json state,url` and check
+   `gh issue list --state open --json number,title,blockedBy` for work
+   that is now unblocked. Keep the parent open while child work remains.
 
 ## Wayfinding
 

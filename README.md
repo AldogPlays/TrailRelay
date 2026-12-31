@@ -103,8 +103,21 @@ sdkmanager --sdk_root="$ANDROID_HOME" 'platforms;android-37.0' 'build-tools;36.0
 ```
 
 Review the SDK license prompts. A local `sdk.dir` entry in the ignored
-`local.properties` takes precedence over `ANDROID_HOME`. From the repository
-root on Linux or macOS run
+`local.properties` takes precedence over `ANDROID_HOME`.
+
+For persistent settings in fresh shells and Git hooks, optionally create
+the ignored `.env.android` in the repository root. Use one literal absolute
+path per line, without quotes or shell expansion. For example
+
+```text
+JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+ANDROID_HOME=/home/your-user/Android/Sdk
+GRADLE_USER_HOME=/home/your-user/.gradle
+```
+
+The tools respect exported values first. Omit settings that already work.
+Use `./tools/gradle` in place of `./gradlew` for individual tasks that
+need these settings. From the repository root on Linux or macOS run
 
 ```sh
 ./tools/doctor
