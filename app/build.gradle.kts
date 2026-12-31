@@ -4,6 +4,9 @@ plugins {
 
 android {
     namespace = "com.trailrelay.app"
+    lint {
+        baseline = file("lint-baseline.xml")
+    }
     compileSdk {
         version = release(37)
     }
@@ -40,6 +43,14 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
+}
+
+// Reuse the JVM test tools without adding networking to the test suite or APK.
+tasks.register<JavaExec>("checkUsgs") {
+    group = "verification"
+    description = "Fetch and decode one live tile per distinct bundled USGS service."
+    classpath = tasks.named<Test>("testDebugUnitTest").get().classpath
+    mainClass.set("com.trailrelay.app.map.UsgsHealthKt")
 }
 
 dependencies {

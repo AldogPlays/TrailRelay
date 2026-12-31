@@ -81,21 +81,42 @@ Aerial uses `USGSImageryOnly` and Topo uses `USGSTopo`. Hybrid overlays the same
 
 ## Building
 
-Use Android Studio compatible with the project's Android Gradle Plugin (currently 9.4.1), and install Android SDK Platform 37 through SDK Manager. The Gradle daemon is pinned to **JDK 17** in `gradle/gradle-daemon-jvm.properties`; the wrapper is configured to provision that toolchain when needed. Initial setup and dependency downloads require internet access.
+Use Android Studio compatible with Android Gradle Plugin 9.4.1, **JDK 17**,
+Android SDK Platform 37 and Build Tools 36.0.0. The Gradle wrapper can
+provision the pinned daemon JDK. Initial setup and dependency downloads
+require internet access.
 
 ```sh
 git clone https://github.com/AldogPlays/TrailRelay.git
 cd TrailRelay
 ```
 
-Open the project in Android Studio and let Gradle sync finish. From the repository root:
+Open the project in Android Studio and install those packages through SDK
+Manager, or use the Android command-line tools. With `sdkmanager` on your
+path, the following Fish example uses the default Linux SDK location.
+Adjust both paths for your installation.
 
-```sh
-./gradlew :app:testDebugUnitTest
-./gradlew :app:assembleDebug
+```fish
+set -gx JAVA_HOME /usr/lib/jvm/java-17-openjdk
+set -gx ANDROID_HOME $HOME/Android/Sdk
+sdkmanager --sdk_root="$ANDROID_HOME" 'platforms;android-37.0' 'build-tools;36.0.0' 'platform-tools'
 ```
 
-On Windows, use `gradlew.bat`. The debug APK is written to:
+Review the SDK license prompts. A local `sdk.dir` entry in the ignored
+`local.properties` takes precedence over `ANDROID_HOME`. From the repository
+root on Linux or macOS run
+
+```sh
+./tools/doctor
+./tools/verify
+```
+
+The diagnostic checks the selected JDK, platform, installed build tools and
+Gradle project configuration. Verification checks staged and unstaged
+whitespace, JVM tests, Android lint and the debug build. Once dependencies
+are cached, use `./tools/verify --offline`. On Windows run
+`gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`,
+`git diff --check` and `git diff --cached --check`. The debug APK is written to
 
 ```text
 app/build/outputs/apk/debug/app-debug.apk
@@ -103,7 +124,23 @@ app/build/outputs/apk/debug/app-debug.apk
 
 Development testing currently primarily uses a physical Android device. An emulator is not required for these JVM tests or the debug build. Successful compilation does not verify GPS or offline behavior on a device.
 
-Validation runs locally; this repository has no GitHub Actions workflow, and GitHub Actions is disabled in the repository settings. Run the unit tests and debug build above before submitting changes. Release preparation also requires `./gradlew :app:assembleRelease` and `git diff --check`. For signing and physical-device upgrade checks, follow the [local release instructions](docs/releasing.md).
+Validation runs locally. GitHub Actions is disabled in this repository.
+Run verification before submitting changes. For signing, release assembly
+and physical-device upgrades, follow the [local release instructions](docs/releasing.md).
+
+### Optional local checks
+
+- Run `./gradlew :app:checkUsgs` with internet access to fetch and decode one
+  sample tile per distinct service used by the bundled styles. Each failure
+  includes the tile URL. Neither verification nor the app build runs this check.
+- Run `./tools/test-commands` after editing the shell tools. It uses a temporary
+  Git repository and a stand-in for Gradle.
+- To verify before branch pushes, inspect `git config --show-origin --get core.hooksPath`
+  and your existing Git hooks first. If neither a custom path nor active hooks
+  are in use, opt in with `git config --local core.hooksPath .githooks`.
+  The hook requires a clean checkout of the commit being pushed and runs
+  verification once. Disable it with `git config --local --unset core.hooksPath`
+  if you enabled it this way.
 
 ## Architecture
 

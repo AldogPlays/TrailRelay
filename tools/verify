@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != --offline ]; }; then
+    echo "Usage: ./tools/verify [--offline]" >&2
+    exit 2
+fi
+git diff --check
+git diff --cached --check
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug "$@"

@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+verify=false
+while read -r local_ref tip remote_ref old; do
+    case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
+    [ "$local_ref" != "(delete)" ] || continue
+    if [ "$tip" != "$(git rev-parse HEAD)" ]; then
+        echo "Check out the branch being pushed so verification builds its contents." >&2
+        exit 1
+    fi
+    case "$old" in
+        *[!0]*) git diff --check "$old" "$tip" ;;
+        *)
+            if base=$(git merge-base "refs/remotes/$1/main" "$tip" 2>/dev/null); then
+                git diff --check "$base" "$tip"
+            else
+                git show --check --format= "$tip"
+            fi ;;
+    esac
+    verify=true
+done
+[ "$verify" = true ] || exit 0
+if [ -n "$(git status --porcelain)" ]; then
+    echo "Verification requires a clean working tree so the build matches the push." >&2
+    exit 1
+fi
+exec ./tools/verify
