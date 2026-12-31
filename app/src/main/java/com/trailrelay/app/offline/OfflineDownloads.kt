@@ -13,9 +13,11 @@ import java.util.concurrent.Executors
 
 /** Main-thread owner using only application context. Activities subscribe; they never own downloads. */
 class OfflineDownloads private constructor(context: Context) {
-    class Package(val region: OfflineRegion, val metadata: OfflineMetadata?) {
+    class Package(val region: OfflineRegion, val metadata: OfflineMetadata?, val retiredHybrid: Boolean = false) {
+        // Keep retired maps identifiable in Storage without offering them as current coverage.
+        val currentMetadata = metadata?.takeUnless { retiredHybrid }
         var status: OfflineRegionStatus? = null
-        internal val progress = RegionProgress(metadata != null)
+        internal val progress = RegionProgress(currentMetadata != null)
         val deleting get() = progress.decision.state == OfflineOperationState.DELETING
         val complete get() = progress.decision.state == OfflineOperationState.COMPLETE
     }
@@ -41,14 +43,14 @@ class OfflineDownloads private constructor(context: Context) {
 
     fun allPackages(): List<Package> = packages.sortedWith(compareByDescending<Package> { it.metadata?.createdAt ?: 0L }
         .thenBy { it.region.id })
-    fun packageFor(id: String, mode: MapMode): Package? = packages.filter { it.metadata?.belongsTo(id, mode) == true }
+    fun packageFor(id: String, mode: MapMode): Package? = packages.filter { it.currentMetadata?.belongsTo(id, mode) == true }
         .sortedWith(compareByDescending<Package> { it.complete }.thenByDescending { it.metadata?.createdAt ?: 0L })
         .firstOrNull()
     internal fun control(id: String, mode: MapMode, routeAvailable: Boolean = false): Control =
         control(OfflineKey(id, mode), packageFor(id, mode), routeAvailable)
 
     internal fun control(item: Package): Control =
-        control(item.metadata?.let { OfflineKey(it.trailId, it.mapType) }, item, false)
+        control(item.currentMetadata?.let { OfflineKey(it.trailId, it.mapType) }, item, false)
 
     private fun control(key: OfflineKey?, item: Package?, routeAvailable: Boolean) =
         Control(key, item, attempts.decision(key, routeAvailable, loaded, loadError, item?.progress))
@@ -100,14 +102,15 @@ class OfflineDownloads private constructor(context: Context) {
                     }
                     val metadata = OfflineMetadata.decode(region.metadata)
                     val definition = region.definition
+                    val style = metadata?.identifyStyle(definition.styleURL) ?: OfflineStyle.UNKNOWN
                     if (metadata == null || definition !is OfflineTilePyramidRegionDefinition &&
                         definition !is OfflineGeometryRegionDefinition ||
-                        definition.styleURL != metadata.mapType.styleUri ||
+                        style == OfflineStyle.UNKNOWN ||
                         definition.minZoom != metadata.minZoom.toDouble() ||
                         definition.maxZoom != metadata.maxZoom.toDouble()) {
                         Log.w(TAG, "Unrecognized region ${region.id}: missing, incompatible or corrupt metadata/definition")
                         queryStatus(attach(region, null))
-                    } else queryStatus(attach(region, metadata))
+                    } else queryStatus(attach(region, metadata, style == OfflineStyle.RETIRED_HYBRID))
                 }
                 loading = false
                 loaded = true
@@ -131,8 +134,8 @@ class OfflineDownloads private constructor(context: Context) {
     /** Query persistent native status again when returning to the screen. */
     fun refresh() = reload()
 
-    private fun attach(region: OfflineRegion, metadata: OfflineMetadata?): Package {
-        val item = Package(region, metadata)
+    private fun attach(region: OfflineRegion, metadata: OfflineMetadata?, retiredHybrid: Boolean = false): Package {
+        val item = Package(region, metadata, retiredHybrid)
         packages.add(item)
         observe(item)
         return item
@@ -214,8 +217,12 @@ class OfflineDownloads private constructor(context: Context) {
         if (item !in packages || item.deleting || item.complete) return
         Log.e(TAG, "${item.metadata?.mapType?.id} trail ${item.metadata?.trailId}, " +
             "region ${item.region.id}: $technical")
-        val feedback = if (item.metadata == null && !readFailure)
-            "Unable to continue the operation on this unrecognized region." else message
+        val feedback = when {
+            readFailure -> message
+            item.retiredHybrid -> "The original Hybrid service has retired."
+            item.metadata == null -> "Unable to continue the operation on this unrecognized region."
+            else -> message
+        }
         item.progress.fail(feedback, readFailure)
         stopNative(item)
         changed()
@@ -227,7 +234,7 @@ class OfflineDownloads private constructor(context: Context) {
         prepareWorker.execute {
             val prepared = runCatching {
                 val track = TrailStore(appContext).use { it.load(trail) }
-                OfflineCorridor.build(track)
+                OfflineCorridor.build(track, identity.mode)
             }
             mainHandler.post {
                 prepared.onSuccess { corridor -> createRegion(trail, identity, corridor) }
@@ -249,7 +256,7 @@ class OfflineDownloads private constructor(context: Context) {
         Log.i(TAG, "Creating ${mode.id} corridor for trail ${trail.id}: " +
             "${corridor.samples} samples, up to ${corridor.estimatedTiles} estimated tiles")
         try {
-            // One raster source and pixel ratio 1 preserve the exact bundled resource identity.
+            // Use the same bundled style and 1x raster URLs for display and offline coverage.
             val definition = OfflineGeometryRegionDefinition(mode.styleUri, corridor.geometry,
                 OfflineCoverage.MIN_ZOOM.toDouble(), OfflineCoverage.MAX_ZOOM.toDouble(), 1f)
             manager.createOfflineRegion(definition, metadata.encode(), object : OfflineManager.CreateOfflineRegionCallback {
@@ -273,7 +280,7 @@ class OfflineDownloads private constructor(context: Context) {
     }
 
     private fun activate(item: Package) {
-        val metadata = item.metadata ?: return
+        val metadata = item.currentMetadata ?: return
         try {
             observe(item)
             activateOfflineRegion(item.complete, metadata.mapType,

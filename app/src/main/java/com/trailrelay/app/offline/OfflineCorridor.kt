@@ -1,5 +1,6 @@
 package com.trailrelay.app.offline
 
+import com.trailrelay.app.map.MapMode
 import com.trailrelay.app.trails.GpxTrack
 import com.trailrelay.app.trails.TrackPoint
 import com.trailrelay.app.trails.distanceMeters
@@ -28,7 +29,7 @@ internal object OfflineCorridor {
 
     data class Result(val geometry: MultiPolygon, val estimatedTiles: Long, val samples: Int)
 
-    fun build(track: GpxTrack): Result {
+    fun build(track: GpxTrack, mode: MapMode): Result {
         val points = track.segments.flatten()
         require(points.isNotEmpty()) { "This trail has no track points." }
         OfflineCoverage.padded(CoverageBounds(points.minOf { it.latitude }, points.minOf { it.longitude },
@@ -56,7 +57,7 @@ internal object OfflineCorridor {
                 last = point
             }
         }
-        val estimate = estimateTiles(centers)
+        val estimate = estimateTiles(centers) * mode.rasterSourceIds.size
         require(!OfflineCoverage.isTooLarge(estimate)) {
             "This trail area is too large for offline maps in this version."
         }

@@ -135,7 +135,7 @@ class TrailMap(
             reportMapError()
         }
         view.addOnTileActionListener { operation, x, y, z, _, _, source ->
-            if (style != null && source == mode.rasterSourceId) {
+            if (style != null && source in mode.rasterSourceIds) {
                 if (operation == TileOperation.Error) {
                     reportMapError()
                 } else if (operation == TileOperation.LoadFromNetwork ||
@@ -448,7 +448,7 @@ class TrailMap(
 
     fun updateOfflineCoverage(packages: List<OfflineDownloads.Package>) {
         if (!coverageVisible) return
-        val matching = packages.filter { it.metadata?.mapType == mode && !it.deleting }
+        val matching = packages.filter { it.currentMetadata?.mapType == mode && !it.deleting }
         val signature = matching.joinToString("|") { "${it.region.id}:${it.complete}" }
         if (signature == coverageSignature) return
         coverageSignature = signature

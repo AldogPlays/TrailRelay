@@ -182,7 +182,8 @@ class OfflineActivity : AppCompatActivity() {
             routeSizes[trail.id]?.let { append(getString(R.string.route_size,
                 Formatter.formatFileSize(this@OfflineActivity, it))) }
             if (isNotEmpty()) append("\n")
-            append(getString(R.string.offline_coverage_details))
+            append(getString(if (mapMode == MapMode.HYBRID) R.string.offline_hybrid_coverage_details
+                else R.string.offline_coverage_details))
         }
         row.findViewById<TextView>(R.id.offline_item_note).apply {
             text = decision.error.orEmpty()
@@ -219,9 +220,12 @@ class OfflineActivity : AppCompatActivity() {
         row.findViewById<TextView>(R.id.offline_item_name).text =
             metadata?.trailName ?: getString(R.string.offline_unknown_region, item.region.id)
         row.findViewById<Chip>(R.id.offline_item_route_chip).showRouteStatus(routeStatus(metadata?.trailId))
-        row.findViewById<Chip>(R.id.offline_item_aerial_chip).showAerialStatus(
-            if (metadata == null) AerialChipState.UNKNOWN else AerialChipState.fromImagery(decision.state),
-            metadata?.mapType ?: MapMode.AERIAL)
+        row.findViewById<Chip>(R.id.offline_item_aerial_chip).apply {
+            if (item.retiredHybrid) visibility = View.GONE
+            else showAerialStatus(
+                if (metadata == null) AerialChipState.UNKNOWN else AerialChipState.fromImagery(decision.state),
+                metadata?.mapType ?: MapMode.AERIAL)
+        }
         row.findViewById<TextView>(R.id.offline_item_details).text = buildString {
             fun line(value: String) { if (isNotEmpty()) append("\n"); append(value) }
             val routeSize = metadata?.trailId?.let(routeSizes::get)
@@ -239,6 +243,7 @@ class OfflineActivity : AppCompatActivity() {
         }
         row.findViewById<TextView>(R.id.offline_item_note).apply {
             text = listOfNotNull(
+                if (item.retiredHybrid) getString(R.string.offline_retired_hybrid_note) else null,
                 when {
                     !trailsLoaded || trailsError -> null
                     metadata == null -> getString(R.string.offline_unrecognized_details)
@@ -251,7 +256,9 @@ class OfflineActivity : AppCompatActivity() {
             ).joinToString("\n")
             visibility = if (text.isBlank()) View.GONE else View.VISIBLE
         }
-        row.findViewById<TextView>(R.id.offline_item_state).setText(decision.state.label())
+        val stateLabel = if (item.retiredHybrid && decision.state == OfflineOperationState.COMPLETE)
+            R.string.offline_retired_hybrid else decision.state.label()
+        row.findViewById<TextView>(R.id.offline_item_state).setText(stateLabel)
         row.findViewById<LinearProgressIndicator>(R.id.offline_item_progress)
             .showOfflineProgress(decision.state, item.status)
         row.findViewById<Button>(R.id.offline_item_resume).apply {
@@ -268,7 +275,8 @@ class OfflineActivity : AppCompatActivity() {
                 MaterialAlertDialogBuilder(this@OfflineActivity)
                     .setTitle(R.string.remove_offline)
                     .setMessage(getString(R.string.offline_delete_confirmation,
-                        getString(metadata?.mapType?.label ?: R.string.map_title)))
+                        getString(if (item.retiredHybrid) R.string.offline_retired_hybrid
+                            else metadata?.mapType?.label ?: R.string.map_title)))
                     .setNegativeButton(android.R.string.cancel, null)
                     .setPositiveButton(R.string.remove_offline) { _, _ -> downloads.delete(item) }
                     .show()

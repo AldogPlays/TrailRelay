@@ -6,6 +6,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OfflineMetadataTest {
+    @Test fun retiredHybridIsKeptSeparateFromBlendedCoverageAndUnknownRegions() {
+        val hybrid = OfflineMetadata("ridge", "Ridge", 1234, mapType = MapMode.HYBRID)
+        val retired = "asset://usgs_hybrid.json"
+        assertEquals(OfflineStyle.RETIRED_HYBRID, hybrid.identifyStyle(retired))
+        assertEquals(OfflineStyle.CURRENT, hybrid.identifyStyle(MapMode.HYBRID.styleUri))
+        assertEquals(OfflineStyle.UNKNOWN, hybrid.identifyStyle(MapMode.AERIAL.styleUri))
+        assertEquals(OfflineStyle.UNKNOWN, hybrid.copy(mapType = MapMode.TOPO).identifyStyle(retired))
+        assertEquals(OfflineStyle.UNKNOWN, hybrid.identifyStyle(null))
+    }
+
     @Test fun legacyVersionOneRemainsAerial() {
         val bytes = JSONObject().put("schema", "trailrelay.offline.usgs-aerial")
             .put("version", 1).put("trailId", "old").put("trailName", "Old")

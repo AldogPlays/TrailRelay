@@ -10,7 +10,7 @@
     <string name="map_attribution_description">Map credit: USGS The National Map. Tap for details.</string>
     <string name="map_credit_line">Map data: USGS / The National Map</string>
     <string name="map_credit_aerial">USDA, USGS The National Map: Orthoimagery</string>
-    <string name="map_credit_hybrid">USGS The National Map: Imagery Topo</string>
+    <string name="map_credit_hybrid">USDA, USGS The National Map: Orthoimagery and Topographic</string>
     <string name="map_credit_topo">USGS The National Map: Topographic</string>
     <string name="map_attribution_details">%1$s\nhttps://www.usgs.gov/programs/national-geospatial-program/national-map</string>
     <string name="map_coverage_unavailable">%1$s coverage is not downloaded for this trail. Connect to load tiles or download this map.</string>
@@ -119,10 +119,13 @@
     <string name="offline_trails_error">Unable to check My Trails. Saved map packages are shown below; try again to check their trail links.</string>
     <string name="offline_selected_missing">This trail is no longer in My Trails.</string>
     <string name="offline_coverage_details">USGS map tiles · zooms 12–16</string>
+    <string name="offline_hybrid_coverage_details">USGS Aerial and Topo tiles · zooms 12–16</string>
     <string name="offline_zoom_created">Zooms %1$d–%2$d · created %3$s</string>
     <string name="offline_tiles_downloaded">%,d tiles downloaded</string>
     <string name="offline_bytes_downloaded">%1$s downloaded</string>
     <string name="offline_resources_downloaded">%1$d / %2$d resources downloaded</string>
+    <string name="offline_retired_hybrid">Legacy Hybrid</string>
+    <string name="offline_retired_hybrid_note">USGS retired the original Hybrid service. This package stays on your device. The new Hybrid map needs a separate download.</string>
     <string name="offline_unknown_region">Unrecognized map region #%1$d</string>
     <string name="offline_unrecognized_details">TrailRelay cannot identify this MapLibre region. It has been kept; remove it only if you no longer need it.</string>
     <string name="offline_orphaned_details">The linked trail is missing from My Trails. Saved map data has been kept.</string>

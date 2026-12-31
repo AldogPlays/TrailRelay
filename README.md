@@ -65,7 +65,7 @@ TrailRelay is Android-only, written in Kotlin with Android Views/XML and MapLibr
 
 Choose a map mode, open a locally stored trail, and choose **Download Map**. Review the coverage information and start the download. Wait for **Available Offline**, then check the trail with networking disabled before heading out.
 
-New downloads follow a corridor around the GPX trail with about 1.5 km of surrounding context, at zooms 12–16. Large downloads are rejected before downloading. Aerial, Hybrid, and Topo coverage must be downloaded separately; existing aerial packages remain usable. Map tiles outside the downloaded corridor or zoom range may need a network connection. An interrupted download can be resumed from Downloads & Storage.
+New downloads follow a corridor around the GPX trail with about 1.5 km of surrounding context, at zooms 12–16. Large downloads are rejected before downloading. Choose each map mode separately. Hybrid downloads both Aerial and Topo tiles, so a long route may exceed the download limit in Hybrid even when it fits in Aerial. Older Hybrid packages remain listed in Downloads & Storage and do not provide coverage for the new blend. Map tiles outside the downloaded corridor or zoom range may need a network connection. An interrupted download can be resumed from Downloads & Storage.
 
 ## Release and safety
 
@@ -77,7 +77,7 @@ TrailRelay is a solo project. Trail and catalog metadata may be incomplete, and 
 
 Community trails are GPX-based. The public static catalog and trail data live in [TrailRelay-Trails](https://github.com/AldogPlays/TrailRelay-Trails), with the catalog hosted on GitHub Pages. The app searches and filters the catalog locally and saves downloaded GPX files for offline use.
 
-Maps come from USGS / The National Map: `USGSImageryOnly` (Aerial), `USGSImageryTopo` (Hybrid), and `USGSTopo` (Topo). Aerial attribution: **USDA, USGS The National Map: Orthoimagery**; Hybrid and Topo credits are shown in the map chooser. See [The National Map](https://www.usgs.gov/programs/national-geospatial-program/national-map). TrailRelay is an independent project and is not endorsed by USGS.
+Aerial uses `USGSImageryOnly` and Topo uses `USGSTopo`. Hybrid overlays the same USGS topographic tiles on the aerial imagery. The map chooser includes credits for USDA and USGS The National Map. See [The National Map](https://www.usgs.gov/programs/national-geospatial-program/national-map). TrailRelay is an independent project and is not endorsed by USGS.
 
 ## Building
 

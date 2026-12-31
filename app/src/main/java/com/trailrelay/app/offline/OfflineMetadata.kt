@@ -3,6 +3,8 @@ package com.trailrelay.app.offline
 import org.json.JSONObject
 import com.trailrelay.app.map.MapMode
 
+internal enum class OfflineStyle { CURRENT, RETIRED_HYBRID, UNKNOWN }
+
 /** Identity lives with the native offline region; no parallel SQLite index. */
 data class OfflineMetadata(
     val trailId: String,
@@ -13,6 +15,13 @@ data class OfflineMetadata(
     val mapType: MapMode = MapMode.AERIAL,
 ) {
     fun belongsTo(id: String, mode: MapMode) = trailId == id && mapType == mode
+
+    // Both Hybrid generations share a preference ID but use different MapLibre resources.
+    internal fun identifyStyle(uri: String?): OfflineStyle = when {
+        uri == mapType.styleUri -> OfflineStyle.CURRENT
+        mapType == MapMode.HYBRID && uri == "asset://usgs_hybrid.json" -> OfflineStyle.RETIRED_HYBRID
+        else -> OfflineStyle.UNKNOWN
+    }
 
     fun encode(): ByteArray = JSONObject().put("schema", SCHEMA_V2).put("version", 2)
         .put("trailId", trailId).put("trailName", trailName).put("createdAt", createdAt)
