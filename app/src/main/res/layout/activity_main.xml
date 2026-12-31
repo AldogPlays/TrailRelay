@@ -94,6 +94,11 @@
                         <com.google.android.material.button.MaterialButton android:id="@+id/selection_open_maps" style="@style/Widget.TrailRelay.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/open_in_maps" android:visibility="gone" />
                         <com.google.android.material.button.MaterialButton android:id="@+id/selection_action" style="@style/Widget.TrailRelay.Button" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="@dimen/space_related" android:text="@string/download_trail" />
                     </LinearLayout>
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/selection_retained_map"
+                        style="@style/Widget.TrailRelay.OutlinedButton"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/space_related" android:visibility="gone" />
                     <TextView android:id="@+id/selection_message" android:layout_width="match_parent" android:layout_height="wrap_content" android:textAppearance="?attr/textAppearanceBodySmall" android:accessibilityLiveRegion="polite" android:visibility="gone" />
                     <com.google.android.material.progressindicator.LinearProgressIndicator android:id="@+id/selection_progress" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="@dimen/space_related" android:visibility="gone" />
                     <TextView android:id="@+id/selection_offline_state" android:layout_width="match_parent" android:layout_height="wrap_content" android:textAppearance="?attr/textAppearanceBodySmall" android:layout_marginTop="@dimen/space_tight" android:visibility="gone" />

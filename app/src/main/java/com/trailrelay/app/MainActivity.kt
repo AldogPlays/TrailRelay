@@ -49,9 +49,8 @@ import com.trailrelay.app.map.MapTapDecision
 import com.trailrelay.app.map.mapTapDecision
 import com.trailrelay.app.offline.OfflineActivity
 import com.trailrelay.app.offline.OfflineDownloads
-import com.trailrelay.app.offline.OfflineLibraryState
 import com.trailrelay.app.offline.OfflineOperationState
-import com.trailrelay.app.offline.offlineOperationState
+import com.trailrelay.app.offline.buttonLabel
 import com.trailrelay.app.offline.offlineProgressMetrics
 import com.trailrelay.app.offline.showOfflineProgress
 import com.trailrelay.app.offline.label
@@ -66,7 +65,6 @@ import com.trailrelay.app.trails.TrailSource
 import com.trailrelay.app.trails.TrailStore
 import com.trailrelay.app.trails.fromImagery
 import com.trailrelay.app.trails.endpoints
-import com.trailrelay.app.trails.imageryState
 import com.trailrelay.app.trails.showAerialStatus
 import com.trailrelay.app.trails.showRouteStatus
 import com.trailrelay.app.trails.community.CatalogEntry
@@ -287,25 +285,6 @@ class MainActivity : AppCompatActivity() {
                 null -> return@setOnClickListener
             }
             destination.launch(intent)
-        }
-        findViewById<Button>(R.id.selection_action).setOnClickListener {
-            when (selection.selection) {
-                is MapSelection.Preview -> if (selectedTrack == null) loadPreview() else downloadPreview()
-                is MapSelection.Saved -> selectedTrail?.let { trail ->
-                    val item = offline.packageFor(trail.id, mapMode)
-                    when (offlineOperationState(offline.isCreating(trail.id, mapMode), item?.deleting == true,
-                        item?.libraryState)) {
-                        OfflineOperationState.NONE -> offline.start(trail, mapMode)
-                        OfflineOperationState.DOWNLOADING -> item?.let(offline::pause)
-                        OfflineOperationState.PAUSED, OfflineOperationState.FAILED ->
-                            if (item == null) offline.start(trail, mapMode) else offline.resume(item)
-                        OfflineOperationState.COMPLETE -> destination.launch(Intent(this, OfflineActivity::class.java)
-                            .putExtra(MyTrailsActivity.EXTRA_TRAIL_ID, trail.id))
-                        else -> Unit
-                    }
-                }
-                null -> Unit
-            }
         }
         savedInstanceState?.getString("selectedTrailId")?.let { selectLocal(it, false) }
         savedInstanceState?.getString("previewCatalogId")?.let { selectPreview(it, false) }
@@ -666,17 +645,11 @@ class MainActivity : AppCompatActivity() {
         val preview = current is MapSelection.Preview
         val trail = selectedTrail
         val entry = selectedEntry
-        val offlineItem = trail?.takeUnless { preview }?.let { offline.packageFor(it.id, mapMode) }
-        val offlineState = offlineOperationState(trail?.let { !preview && offline.isCreating(it.id, mapMode) } == true,
-            offlineItem?.deleting == true, offlineItem?.libraryState ?: when {
-                trail != null && !preview && (offline.loadError != null || offline.errorFor(trail.id, mapMode) != null) ->
-                    OfflineLibraryState.FAILED
-                trail != null && !preview && !offline.loaded -> OfflineLibraryState.CHECKING
-                else -> null
-            })
-        trailMap.setOfflineTrail(trail?.id?.takeIf {
-            !preview && offline.loadError == null && offline.packageFor(it, mapMode)?.complete == true
-        })
+        val trailId = if (current is MapSelection.Preview) communityTrailId(current.catalogId) else trail?.id
+        val control = trailId?.let { offline.control(it, mapMode, !preview && selectedTrack != null) }
+        val offlineState = control?.decision?.state ?: OfflineOperationState.CHECKING
+        val offlineItem = control?.item
+        trailMap.setOfflineTrail(trailId?.takeIf { offlineState == OfflineOperationState.COMPLETE })
         findViewById<TextView>(R.id.selection_name).text = entry?.name ?: trail?.name
             ?: getString(if (preview) R.string.community_preview else R.string.loading_trail)
         val distance = (entry?.distanceMiles ?: trail?.distanceMeters?.div(1609.344))?.let {
@@ -718,9 +691,7 @@ class MainActivity : AppCompatActivity() {
             else -> RouteChipState.CHECKING
         })
         findViewById<Chip>(R.id.selection_aerial_chip).showAerialStatus(
-            if (preview) AerialChipState.NOT_OFFLINE else if (offlineItem?.deleting == true)
-                AerialChipState.DELETING else AerialChipState.fromImagery(
-                trail?.let { imageryState(offline, it.id, mapMode) } ?: com.trailrelay.app.trails.ImageryState.CHECKING), mapMode)
+            AerialChipState.fromImagery(offlineState), mapMode)
         findViewById<TextView>(R.id.selection_message).apply {
             text = when (routeOperation) {
                 RouteOperation.OPENING -> getString(R.string.loading_trail)
@@ -734,16 +705,14 @@ class MainActivity : AppCompatActivity() {
             if (busy) {
                 isIndeterminate = true
                 visibility = View.VISIBLE
-            } else showOfflineProgress(if (preview) OfflineOperationState.NONE else offlineState,
-                offlineItem?.status)
+            } else showOfflineProgress(offlineState, offlineItem?.status)
         }
         findViewById<TextView>(R.id.selection_offline_state).apply {
             val metrics = if (offlineState == OfflineOperationState.DOWNLOADING ||
                 offlineState == OfflineOperationState.PAUSED) offlineProgressMetrics(this@MainActivity,
                 offlineItem?.status) else ""
-            val error = if (offlineState == OfflineOperationState.FAILED) offlineItem?.error
-                ?: trail?.id?.let { offline.errorFor(it, mapMode) } ?: offline.loadError else null
-            text = if (preview || trail == null) "" else
+            val error = control?.decision?.error
+            text = if (control == null || preview && offlineItem == null) "" else
                 getString(mapMode.label) + " · " + getString(offlineState.label()) +
                     metrics.takeIf(String::isNotBlank)?.let { "\n$it" }.orEmpty() +
                     error?.let { "\n$it" }.orEmpty()
@@ -752,21 +721,34 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.selection_details).isEnabled = trail != null || entry != null
         findViewById<Button>(R.id.selection_open_maps).visibility =
             if (selectedEndpoints != null) View.VISIBLE else View.GONE
-        findViewById<Button>(R.id.selection_action).apply {
-            visibility = if (preview || trail != null) View.VISIBLE else View.GONE
-            text = getString(when {
+        val primary = findViewById<Button>(R.id.selection_action)
+        val retainedMap = findViewById<Button>(R.id.selection_retained_map)
+        retainedMap.visibility = if (preview && offlineItem != null) View.VISIBLE else View.GONE
+        primary.visibility = if (preview || trail != null) View.VISIBLE else View.GONE
+        if (preview) {
+            primary.setText(when {
                 routeOperation == RouteOperation.DOWNLOAD -> R.string.downloading_route
-                preview && selectedTrack == null -> R.string.retry_preview
-                preview && downloadFailed -> R.string.retry_download
-                preview -> R.string.download_trail
-                offlineState == OfflineOperationState.DOWNLOADING -> R.string.pause_offline
-                offlineState == OfflineOperationState.PAUSED || offlineState == OfflineOperationState.FAILED ->
-                    R.string.resume_offline
-                offlineState == OfflineOperationState.COMPLETE -> R.string.manage_offline
-                else -> R.string.download_offline_map
+                selectedTrack == null -> R.string.retry_preview
+                downloadFailed -> R.string.retry_download
+                else -> R.string.download_trail
             })
-            isEnabled = !busy && (preview || offline.loadError == null) && offlineState != OfflineOperationState.PREPARING &&
-                offlineState != OfflineOperationState.DELETING && offlineState != OfflineOperationState.CHECKING
+            primary.isEnabled = !busy
+            primary.setOnClickListener {
+                if (current == selection.selection && !busy) {
+                    if (selectedTrack == null) loadPreview() else downloadPreview()
+                }
+            }
+        }
+        val mapAction = if (preview) retainedMap else primary
+        mapAction.setText(control?.decision?.buttonLabel() ?: R.string.offline_checking)
+        mapAction.isEnabled = control?.decision?.action != null && (preview || !busy)
+        mapAction.setOnClickListener {
+            if (current != selection.selection || control == null || control.key?.mode != mapMode) return@setOnClickListener
+            offline.perform(control, trail?.takeIf { !preview && selectedTrack != null }) {
+                destination.launch(Intent(this, OfflineActivity::class.java)
+                    .putExtra(MyTrailsActivity.EXTRA_TRAIL_ID, trailId))
+            }
+            renderCard()
         }
         mapShell.refreshContentHeight()
         renderStatus()
@@ -794,7 +776,7 @@ class MainActivity : AppCompatActivity() {
         val hasInternet = network.getNetworkCapabilities(network.activeNetwork)
             ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         val coverageWarning = selectedTrail?.takeIf { !hasInternet &&
-            offline.loaded && offline.packageFor(it.id, mapMode)?.complete != true }
+            offline.loaded && offline.loadError == null && offline.packageFor(it.id, mapMode)?.complete != true }
             ?.let { getString(R.string.map_coverage_unavailable, getString(mapMode.label)) }
         status.text = listOfNotNull(locationStatus).map(::getString).joinToString("\n")
         status.visibility = if (status.text.isBlank()) View.GONE else View.VISIBLE

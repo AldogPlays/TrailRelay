@@ -152,7 +152,9 @@
     <string name="offline_preparing">Preparing offline map…</string>
     <string name="offline_downloading">Downloading map tiles…</string>
     <string name="offline_incomplete">Imagery incomplete; resume to finish</string>
-    <string name="offline_paused">Map download paused · Resume available</string>
+    <string name="offline_pausing">Pausing download…</string>
+    <string name="offline_resuming">Resuming download…</string>
+    <string name="offline_paused">Map download paused</string>
     <string name="offline_removing">Removing offline map…</string>
     <string name="offline_failed">Unable to check offline map</string>
     <string name="manage_offline">Manage Offline Maps</string>

@@ -21,7 +21,7 @@ import com.trailrelay.app.trails.RouteChipState
 import com.trailrelay.app.trails.Trail
 import com.trailrelay.app.trails.TrailStore
 import com.trailrelay.app.trails.RouteRemovalResult
-import com.trailrelay.app.trails.fromLibrary
+import com.trailrelay.app.trails.fromImagery
 import com.trailrelay.app.trails.showAerialStatus
 import com.trailrelay.app.trails.showRouteStatus
 import org.maplibre.android.MapLibre
@@ -32,7 +32,7 @@ class OfflineActivity : AppCompatActivity() {
     private lateinit var downloads: OfflineDownloads
     private val worker = Executors.newSingleThreadExecutor()
     private var trails: Map<String, Trail> = emptyMap()
-    private var availableRouteIds: Set<String> = emptySet()
+    private var usableRouteIds: Set<String> = emptySet()
     private var routeSizes: Map<String, Long> = emptyMap()
     private var trailsLoaded = false
     private var trailsError = false
@@ -58,16 +58,16 @@ class OfflineActivity : AppCompatActivity() {
             val result = runCatching {
                 TrailStore(applicationContext).use { store ->
                     val listed = store.list()
-                    val local = listed.filter(store::hasLocalGpx)
-                    Triple(listed.associateBy(Trail::id), local.map(Trail::id).toSet(),
-                        local.mapNotNull { trail -> store.localGpxSize(trail)?.let { trail.id to it } }.toMap())
+                    val usable = listed.filter { store.loadUsableGpx(it) != null }
+                    Triple(listed.associateBy(Trail::id), usable.map(Trail::id).toSet(),
+                        listed.mapNotNull { trail -> store.localGpxSize(trail)?.let { trail.id to it } }.toMap())
                 }
             }
             runOnUiThread {
                 if (!isDestroyed) {
                     result.onSuccess { (listed, availableIds, sizes) ->
                         trails = listed
-                        availableRouteIds = availableIds
+                        usableRouteIds = availableIds
                         routeSizes = sizes
                         trailsError = false
                     }
@@ -90,11 +90,11 @@ class OfflineActivity : AppCompatActivity() {
             .sortedWith(compareByDescending<Trail> { it.id == selectedId }
                 .thenByDescending { it.importedAt })
         if (selected != null && selected in withoutImagery) {
-            addNewTrailRow(container, selected, downloads.isCreating(selected.id, mapMode))
+            addNewTrailRow(container, selected)
         }
         items.forEach { addRegionRow(container, it) }
         withoutImagery.filterNot { it.id == selectedId }.forEach {
-            addNewTrailRow(container, it, downloads.isCreating(it.id, mapMode))
+            addNewTrailRow(container, it)
         }
         findViewById<TextView>(R.id.offline_notice).apply {
             text = when {
@@ -162,18 +162,22 @@ class OfflineActivity : AppCompatActivity() {
             }.show()
     }
 
-    private fun addNewTrailRow(container: LinearLayout, trail: Trail, creating: Boolean) {
+    private fun routeStatus(id: String?) = when {
+        !trailsLoaded || trailsError -> RouteChipState.CHECKING
+        id == null -> RouteChipState.UNKNOWN
+        id in usableRouteIds -> RouteChipState.SAVED
+        id in routeSizes -> RouteChipState.ERROR
+        else -> RouteChipState.MISSING
+    }
+
+    private fun addNewTrailRow(container: LinearLayout, trail: Trail) {
+        val control = downloads.control(trail.id, mapMode, routeStatus(trail.id) == RouteChipState.SAVED)
+        val decision = control.decision
         val row = LayoutInflater.from(this).inflate(R.layout.offline_list_item, container, false)
         row.findViewById<TextView>(R.id.offline_item_name).text = trail.name
-        row.findViewById<Chip>(R.id.offline_item_route_chip).showRouteStatus(
-            if (trail.id in availableRouteIds) RouteChipState.SAVED else RouteChipState.MISSING)
-        row.findViewById<Chip>(R.id.offline_item_aerial_chip).showAerialStatus(when {
-            downloads.loadError != null -> AerialChipState.ERROR
-            !downloads.loaded -> AerialChipState.CHECKING
-            creating -> AerialChipState.PREPARING
-            downloads.errorFor(trail.id, mapMode) != null -> AerialChipState.ERROR
-            else -> AerialChipState.NOT_OFFLINE
-        }, mapMode)
+        row.findViewById<Chip>(R.id.offline_item_route_chip).showRouteStatus(routeStatus(trail.id))
+        row.findViewById<Chip>(R.id.offline_item_aerial_chip)
+            .showAerialStatus(AerialChipState.fromImagery(decision.state), mapMode)
         row.findViewById<TextView>(R.id.offline_item_details).text = buildString {
             routeSizes[trail.id]?.let { append(getString(R.string.route_size,
                 Formatter.formatFileSize(this@OfflineActivity, it))) }
@@ -181,29 +185,26 @@ class OfflineActivity : AppCompatActivity() {
             append(getString(R.string.offline_coverage_details))
         }
         row.findViewById<TextView>(R.id.offline_item_note).apply {
-            text = downloads.errorFor(trail.id, mapMode).orEmpty()
+            text = decision.error.orEmpty()
             visibility = if (text.isBlank()) View.GONE else View.VISIBLE
         }
-        val state = offlineOperationState(creating, false,
-            when {
-                downloads.loadError != null || downloads.errorFor(trail.id, mapMode) != null -> OfflineLibraryState.FAILED
-                !downloads.loaded -> OfflineLibraryState.CHECKING
-                else -> null
-            })
-        row.findViewById<TextView>(R.id.offline_item_state).setText(state.label())
+        row.findViewById<TextView>(R.id.offline_item_state).setText(decision.state.label())
         row.findViewById<LinearProgressIndicator>(R.id.offline_item_progress)
-            .showOfflineProgress(state, null)
+            .showOfflineProgress(decision.state, null)
         row.findViewById<Button>(R.id.offline_item_resume).apply {
-            text = getString(if (downloads.errorFor(trail.id, mapMode) != null) R.string.retry_offline
-                else R.string.download_offline_map)
-            isEnabled = downloads.loaded && downloads.loadError == null && !creating &&
-                trail.id in availableRouteIds
-            setOnClickListener { downloads.start(trail, mapMode) }
+            visibility = if (decision.action == OfflineAction.MANAGE || trail.id !in usableRouteIds)
+                View.GONE else View.VISIBLE
+            setText(decision.buttonLabel())
+            isEnabled = decision.action != null
+            setOnClickListener {
+                if (mapMode == control.key?.mode && routeStatus(trail.id) == RouteChipState.SAVED) downloads.perform(control, trail)
+            }
         }
         row.findViewById<Button>(R.id.offline_item_pause).visibility = View.GONE
         row.findViewById<Button>(R.id.offline_item_delete).visibility = View.GONE
         row.findViewById<Button>(R.id.offline_item_remove_route).apply {
-            visibility = if (trail.id in availableRouteIds) View.VISIBLE else View.GONE
+            visibility = if (trail.id in routeSizes) View.VISIBLE else View.GONE
+            isEnabled = decision.state != OfflineOperationState.PREPARING
             setOnClickListener { confirmRemoveRoute(trail) }
         }
         container.addView(row)
@@ -211,25 +212,16 @@ class OfflineActivity : AppCompatActivity() {
 
     private fun addRegionRow(container: LinearLayout, item: OfflineDownloads.Package) {
         val row = LayoutInflater.from(this).inflate(R.layout.offline_list_item, container, false)
+        val control = downloads.control(item)
+        val decision = control.decision
         val metadata = item.metadata
         val orphan = isOrphanedOffline(metadata != null, metadata?.trailId, trails.keys)
         row.findViewById<TextView>(R.id.offline_item_name).text =
             metadata?.trailName ?: getString(R.string.offline_unknown_region, item.region.id)
-        row.findViewById<Chip>(R.id.offline_item_route_chip).showRouteStatus(when {
-            !trailsLoaded || trailsError -> RouteChipState.CHECKING
-            metadata == null -> RouteChipState.UNKNOWN
-            metadata.trailId !in availableRouteIds -> RouteChipState.MISSING
-            else -> RouteChipState.SAVED
-        })
-        row.findViewById<Chip>(R.id.offline_item_aerial_chip).showAerialStatus(when {
-            item.deleting -> AerialChipState.DELETING
-            metadata == null && item.libraryState == OfflineLibraryState.DOWNLOADING ->
-                AerialChipState.DOWNLOADING
-            metadata == null && item.libraryState == OfflineLibraryState.FAILED ->
-                AerialChipState.ERROR
-            metadata == null -> AerialChipState.UNKNOWN
-            else -> AerialChipState.fromLibrary(item.libraryState)
-        }, metadata?.mapType ?: MapMode.AERIAL)
+        row.findViewById<Chip>(R.id.offline_item_route_chip).showRouteStatus(routeStatus(metadata?.trailId))
+        row.findViewById<Chip>(R.id.offline_item_aerial_chip).showAerialStatus(
+            if (metadata == null) AerialChipState.UNKNOWN else AerialChipState.fromImagery(decision.state),
+            metadata?.mapType ?: MapMode.AERIAL)
         row.findViewById<TextView>(R.id.offline_item_details).text = buildString {
             fun line(value: String) { if (isNotEmpty()) append("\n"); append(value) }
             val routeSize = metadata?.trailId?.let(routeSizes::get)
@@ -252,29 +244,26 @@ class OfflineActivity : AppCompatActivity() {
                     metadata == null -> getString(R.string.offline_unrecognized_details)
                     orphan -> getString(R.string.offline_orphaned_details)
                     metadata.trailId !in trails -> getString(R.string.route_not_saved_aerial_kept)
-                    metadata.trailId !in availableRouteIds -> getString(R.string.route_file_missing)
+                    metadata.trailId !in routeSizes -> getString(R.string.route_file_missing)
                     else -> null
                 },
-                item.error,
+                decision.error,
             ).joinToString("\n")
             visibility = if (text.isBlank()) View.GONE else View.VISIBLE
         }
-        val operation = offlineOperationState(false, item.deleting, item.libraryState)
-        row.findViewById<TextView>(R.id.offline_item_state).setText(operation.label())
+        row.findViewById<TextView>(R.id.offline_item_state).setText(decision.state.label())
         row.findViewById<LinearProgressIndicator>(R.id.offline_item_progress)
-            .showOfflineProgress(operation, item.status)
+            .showOfflineProgress(decision.state, item.status)
         row.findViewById<Button>(R.id.offline_item_resume).apply {
-            visibility = if (canResumeOffline(item.libraryState, metadata != null) && !item.deleting)
-                View.VISIBLE else View.GONE
-            setOnClickListener { downloads.resume(item) }
+            visibility = if (decision.action == OfflineAction.RESUME) View.VISIBLE else View.GONE
+            setOnClickListener { downloads.perform(control) }
         }
         row.findViewById<Button>(R.id.offline_item_pause).apply {
-            visibility = if (item.libraryState == OfflineLibraryState.DOWNLOADING && !item.deleting)
-                View.VISIBLE else View.GONE
-            setOnClickListener { downloads.pause(item) }
+            visibility = if (decision.action == OfflineAction.PAUSE) View.VISIBLE else View.GONE
+            setOnClickListener { downloads.perform(control) }
         }
         row.findViewById<Button>(R.id.offline_item_delete).apply {
-            isEnabled = !item.deleting
+            isEnabled = decision.canRemove
             setOnClickListener {
                 MaterialAlertDialogBuilder(this@OfflineActivity)
                     .setTitle(R.string.remove_offline)
@@ -286,7 +275,7 @@ class OfflineActivity : AppCompatActivity() {
             }
         }
         row.findViewById<Button>(R.id.offline_item_remove_route).apply {
-            val trail = metadata?.trailId?.let(trails::get)?.takeIf { it.id in availableRouteIds }
+            val trail = metadata?.trailId?.let(trails::get)?.takeIf { it.id in routeSizes }
             visibility = if (trail != null) View.VISIBLE else View.GONE
             setOnClickListener { trail?.let(::confirmRemoveRoute) }
         }

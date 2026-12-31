@@ -5,19 +5,11 @@ import org.junit.Test
 
 class TrailDetailActionsTest {
     @Test fun remoteCommunityOnlyOffersDownload() {
-        assertEquals(TrailDetailActions(true, false, false),
-            trailDetailActions(false, false, ImageryState.NONE))
-        assertEquals(TrailDetailActions(false, false, false),
-            trailDetailActions(false, true, ImageryState.CHECKING))
+        assertEquals(TrailDetailActions(true, false), trailDetailActions(false, false))
+        assertEquals(TrailDetailActions(false, false), trailDetailActions(false, true))
     }
 
-    @Test fun localTrailOpensMapAndCanManageImagery() {
-        for (state in listOf(ImageryState.NONE, ImageryState.DOWNLOADING,
-            ImageryState.INCOMPLETE, ImageryState.COMPLETE, ImageryState.FAILED)) {
-            assertEquals(TrailDetailActions(false, true, true),
-                trailDetailActions(true, false, state))
-        }
-        assertEquals(TrailDetailActions(false, true, false),
-            trailDetailActions(true, false, ImageryState.CHECKING))
+    @Test fun localTrailOpensMap() {
+        assertEquals(TrailDetailActions(false, true), trailDetailActions(true, false))
     }
 }

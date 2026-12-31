@@ -5,31 +5,26 @@ import androidx.appcompat.content.res.AppCompatResources
 import com.google.android.material.chip.Chip
 import com.google.android.material.color.MaterialColors
 import com.trailrelay.app.R
-import com.trailrelay.app.offline.OfflineLibraryState
+import com.trailrelay.app.offline.OfflineOperationState
 import com.trailrelay.app.map.MapMode
 
 enum class RouteChipState { SAVED, NOT_SAVED, CHECKING, MISSING, UNKNOWN, ERROR }
 enum class AerialChipState {
-    OFFLINE, NOT_OFFLINE, CHECKING, PREPARING, DOWNLOADING, INCOMPLETE, ERROR, UNKNOWN, DELETING;
+    OFFLINE, NOT_OFFLINE, CHECKING, PREPARING, PAUSING, RESUMING, DOWNLOADING, INCOMPLETE, ERROR, UNKNOWN, DELETING;
     companion object
 }
 
-fun AerialChipState.Companion.fromImagery(state: ImageryState): AerialChipState = when (state) {
-    ImageryState.CHECKING -> AerialChipState.CHECKING
-    ImageryState.NONE -> AerialChipState.NOT_OFFLINE
-    ImageryState.PREPARING -> AerialChipState.PREPARING
-    ImageryState.DOWNLOADING -> AerialChipState.DOWNLOADING
-    ImageryState.INCOMPLETE -> AerialChipState.INCOMPLETE
-    ImageryState.COMPLETE -> AerialChipState.OFFLINE
-    ImageryState.FAILED -> AerialChipState.ERROR
-}
-
-fun AerialChipState.Companion.fromLibrary(state: OfflineLibraryState): AerialChipState = when (state) {
-    OfflineLibraryState.CHECKING -> AerialChipState.CHECKING
-    OfflineLibraryState.DOWNLOADING -> AerialChipState.DOWNLOADING
-    OfflineLibraryState.INCOMPLETE -> AerialChipState.INCOMPLETE
-    OfflineLibraryState.COMPLETE -> AerialChipState.OFFLINE
-    OfflineLibraryState.FAILED -> AerialChipState.ERROR
+fun AerialChipState.Companion.fromImagery(state: OfflineOperationState): AerialChipState = when (state) {
+    OfflineOperationState.CHECKING -> AerialChipState.CHECKING
+    OfflineOperationState.NONE -> AerialChipState.NOT_OFFLINE
+    OfflineOperationState.PREPARING -> AerialChipState.PREPARING
+    OfflineOperationState.PAUSING -> AerialChipState.PAUSING
+    OfflineOperationState.RESUMING -> AerialChipState.RESUMING
+    OfflineOperationState.DELETING -> AerialChipState.DELETING
+    OfflineOperationState.DOWNLOADING -> AerialChipState.DOWNLOADING
+    OfflineOperationState.PAUSED -> AerialChipState.INCOMPLETE
+    OfflineOperationState.COMPLETE -> AerialChipState.OFFLINE
+    OfflineOperationState.FAILED, OfflineOperationState.UNAVAILABLE -> AerialChipState.ERROR
 }
 
 private enum class Tone { COMPLETE, NEUTRAL, ACTIVE, RESUMABLE, ERROR }
@@ -53,6 +48,8 @@ fun Chip.showAerialStatus(state: AerialChipState, mode: MapMode = MapMode.AERIAL
         AerialChipState.NOT_OFFLINE -> Pill(R.string.chip_not_offline, R.drawable.ic_status_download, Tone.NEUTRAL)
         AerialChipState.CHECKING -> Pill(R.string.chip_aerial_checking, R.drawable.ic_status_clock, Tone.ACTIVE)
         AerialChipState.PREPARING -> Pill(R.string.chip_aerial_preparing, R.drawable.ic_status_clock, Tone.ACTIVE)
+        AerialChipState.PAUSING -> Pill(R.string.offline_pausing, R.drawable.ic_status_clock, Tone.ACTIVE)
+        AerialChipState.RESUMING -> Pill(R.string.offline_resuming, R.drawable.ic_status_clock, Tone.ACTIVE)
         AerialChipState.DOWNLOADING -> Pill(R.string.chip_downloading, R.drawable.ic_status_download, Tone.ACTIVE)
         AerialChipState.INCOMPLETE -> Pill(R.string.chip_resume_map, R.drawable.ic_status_play, Tone.RESUMABLE)
         AerialChipState.ERROR -> Pill(R.string.chip_aerial_error, R.drawable.ic_status_warning, Tone.ERROR)

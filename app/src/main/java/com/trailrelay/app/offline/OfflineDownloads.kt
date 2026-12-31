@@ -15,17 +15,12 @@ import java.util.concurrent.Executors
 class OfflineDownloads private constructor(context: Context) {
     class Package(val region: OfflineRegion, val metadata: OfflineMetadata?) {
         var status: OfflineRegionStatus? = null
-        var active = false
-        var deleting = false
-        var error: String? = null
-        var stateRevision = 0
-        var activationPending = false
-        val complete get() = status?.let {
-            it.isComplete && offlineComplete(it.completedResourceCount, it.requiredResourceCount, it.isRequiredResourceCountPrecise)
-        } == true
-        val libraryState get() = offlineLibraryState(status != null, complete,
-            status?.downloadState == OfflineRegion.STATE_ACTIVE, active, error != null)
+        internal val progress = RegionProgress(metadata != null)
+        val deleting get() = progress.decision.state == OfflineOperationState.DELETING
+        val complete get() = progress.decision.state == OfflineOperationState.COMPLETE
     }
+
+    internal data class Control(val key: OfflineKey?, val item: Package?, val decision: OfflineDecision)
 
     private val appContext = context.applicationContext
     private val debugLogging = (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -33,8 +28,8 @@ class OfflineDownloads private constructor(context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val prepareWorker = Executors.newSingleThreadExecutor()
     private val packages = mutableListOf<Package>()
-    private val creating = mutableSetOf<String>()
-    private val errors = mutableMapOf<String, String>()
+    private val attempts = OfflineAttempts()
+    private var libraryRevision = 0
     val listeners = mutableSetOf<() -> Unit>()
     var loaded = false
         private set
@@ -49,17 +44,51 @@ class OfflineDownloads private constructor(context: Context) {
     fun packageFor(id: String, mode: MapMode): Package? = packages.filter { it.metadata?.belongsTo(id, mode) == true }
         .sortedWith(compareByDescending<Package> { it.complete }.thenByDescending { it.metadata?.createdAt ?: 0L })
         .firstOrNull()
-    fun isCreating(id: String, mode: MapMode) = key(id, mode) in creating
-    fun errorFor(id: String, mode: MapMode) = errors[key(id, mode)]
-    private fun key(id: String, mode: MapMode) = "$id:${mode.id}"
+    internal fun control(id: String, mode: MapMode, routeAvailable: Boolean = false): Control =
+        control(OfflineKey(id, mode), packageFor(id, mode), routeAvailable)
+
+    internal fun control(item: Package): Control =
+        control(item.metadata?.let { OfflineKey(it.trailId, it.mapType) }, item, false)
+
+    private fun control(key: OfflineKey?, item: Package?, routeAvailable: Boolean) =
+        Control(key, item, attempts.decision(key, routeAvailable, loaded, loadError, item?.progress))
+
+    /** A delayed tap must never dispatch a different action from the one rendered. */
+    internal fun perform(shown: Control, trail: Trail? = null, manage: () -> Unit = {}) {
+        val item = shown.item
+        val key = shown.key
+        if (item != null && item !in packages) return
+        if (item == null && (key == null || packageFor(key.trailId, key.mode) != null)) return
+        val current = control(key, item, trail != null && trail.id == key?.trailId)
+        val action = shown.decision.action ?: return
+        if (current.decision.action != action) return
+        when (action) {
+            OfflineAction.DOWNLOAD, OfflineAction.RETRY -> if (trail != null && key != null) start(trail, key)
+            OfflineAction.MANAGE -> manage()
+            OfflineAction.PAUSE, OfflineAction.RESUME -> if (item != null && item.progress.begin(action)) {
+                if (action == OfflineAction.PAUSE) pause(item) else activate(item)
+            }
+        }
+    }
+
     private fun changed() = listeners.toList().forEach { it() }
 
     fun reload() {
         if (loading) return
         loading = true
-        loadError = null
-        manager.listOfflineRegions(object : OfflineManager.ListOfflineRegionsCallback {
+        val revision = libraryRevision
+        val callback = object : OfflineManager.ListOfflineRegionsCallback {
+            private fun retryStaleList(): Boolean {
+                if (revision == libraryRevision) return false
+                loading = false
+                reload()
+                return true
+            }
+
             override fun onList(offlineRegions: Array<OfflineRegion>?) {
+                // A list started before creation/deletion can omit a new region or resurrect a removed one.
+                if (retryStaleList()) return
+                loadError = null
                 val presentIds = offlineRegions.orEmpty().map { it.id }.toSet()
                 val staleIds = staleRegionIds(packages.map { it.region.id }.toSet(), presentIds)
                 packages.removeAll { it.region.id in staleIds && !it.deleting }
@@ -85,12 +114,18 @@ class OfflineDownloads private constructor(context: Context) {
                 changed()
             }
             override fun onError(error: String) {
+                if (retryStaleList()) return
                 Log.e(TAG, "Listing offline regions: $error")
                 loading = false
                 loadError = "Unable to read saved offline maps. Try again."
                 changed()
             }
-        })
+        }
+        try {
+            manager.listOfflineRegions(callback)
+        } catch (error: RuntimeException) {
+            callback.onError(error.toString())
+        }
     }
 
     /** Query persistent native status again when returning to the screen. */
@@ -99,91 +134,95 @@ class OfflineDownloads private constructor(context: Context) {
     private fun attach(region: OfflineRegion, metadata: OfflineMetadata?): Package {
         val item = Package(region, metadata)
         packages.add(item)
-        region.setObserver(object : OfflineRegion.OfflineRegionObserver {
-            override fun onStatusChanged(status: OfflineRegionStatus) = receiveStatus(item, status, fromObserver = true)
+        observe(item)
+        return item
+    }
+
+    private fun observe(item: Package) {
+        val generation = item.progress.observerGeneration
+        item.region.setObserver(object : OfflineRegion.OfflineRegionObserver {
+            override fun onStatusChanged(status: OfflineRegionStatus) {
+                if (item.progress.acceptsObserver(generation)) receiveStatus(item, status)
+            }
+
             override fun onError(error: OfflineRegionError) {
+                if (!item.progress.acceptsObserver(generation)) return
                 fail(item, "Download stopped. Check your connection and free storage, then resume.",
                     "${error.reason}: ${error.message}")
             }
             override fun mapboxTileCountLimitExceeded(limit: Long) {
+                if (!item.progress.acceptsObserver(generation)) return
                 fail(item, "Offline tile limit reached. Remove an offline map before resuming.", "Tile limit: $limit")
             }
         })
-        Log.d(TAG, "Observer attached: region ${region.id}")
-        return item
+        Log.d(TAG, "Observer attached: region ${item.region.id}")
     }
 
     private fun queryStatus(item: Package) {
-        val revision = item.stateRevision
-        item.region.getStatus(object : OfflineRegion.OfflineRegionStatusCallback {
+        val revision = item.progress.revision
+        val callback = object : OfflineRegion.OfflineRegionStatusCallback {
             override fun onStatus(status: OfflineRegionStatus?) {
-                if (revision != item.stateRevision || item !in packages || item.deleting) return
-                if (status == null) {
-                    onError("Native status was null")
-                    return
-                }
-                Log.d(TAG, "Status: region ${item.region.id}, nativeState=${status.downloadState}, " +
-                    "tiles=${status.completedTileCount}, bytes=${status.completedResourceSize}, " +
-                    "resources=${status.completedResourceCount}/${status.requiredResourceCount}, " +
-                    "precise=${status.isRequiredResourceCountPrecise}")
-                receiveStatus(item, status)
+                if (status == null) onError("Native status was null")
+                else receiveStatus(item, status, revision)
             }
+
             override fun onError(error: String?) {
-                if (revision != item.stateRevision) return
-                fail(item, "Unable to read download progress. Reopen this screen to retry.", error ?: "Unknown status error")
-            }
-        })
-    }
-
-    private fun receiveStatus(item: Package, status: OfflineRegionStatus, fromObserver: Boolean = false) {
-        if (item !in packages || item.deleting) return
-        if (debugLogging) Log.d(TAG, "${item.metadata?.mapType?.id ?: "unknown"} region ${item.region.id}: " +
-            "state=${status.downloadState}, active=${item.active}, pending=${item.activationPending}, " +
-            "resources=${status.completedResourceCount}/${status.requiredResourceCount}")
-        // An observer transition supersedes in-flight getStatus responses from before it.
-        if (fromObserver) item.stateRevision++
-        val wasComplete = item.complete
-        item.status = status
-        if (!item.complete && item.error == null) {
-            if (status.downloadState == OfflineRegion.STATE_ACTIVE) item.activationPending = false
-            if (!item.activationPending) item.active = status.downloadState == OfflineRegion.STATE_ACTIVE
-        }
-        if (item.complete) {
-            if (!wasComplete) Log.i(TAG, "Complete: trail ${item.metadata?.trailId}, region ${item.region.id}, " +
-                "${status.completedTileCount} tiles, ${status.completedResourceSize} bytes")
-            item.error = null
-            item.activationPending = false
-            if (item.active || status.downloadState == OfflineRegion.STATE_ACTIVE) {
-                item.active = false
-                item.region.setDownloadState(OfflineRegion.STATE_INACTIVE)
+                if (revision != item.progress.revision) return
+                fail(item, "Unable to read download progress. Reopen this screen to retry.", error ?: "Unknown status error",
+                    readFailure = true)
             }
         }
-        changed()
+        try {
+            item.region.getStatus(callback)
+        } catch (error: RuntimeException) {
+            callback.onError(error.toString())
+        }
     }
 
-    private fun fail(item: Package, message: String, technical: String) {
-        if (item !in packages || item.deleting) return
-        Log.e(TAG, "${item.metadata?.mapType?.id} trail ${item.metadata?.trailId}, " +
-            "region ${item.region.id}: $technical")
-        item.error = message
-        item.stateRevision++
-        item.activationPending = false
-        item.active = false
-        item.region.setDownloadState(OfflineRegion.STATE_INACTIVE)
-        changed()
-    }
-
-    fun start(trail: Trail, mode: MapMode) {
-        val identity = key(trail.id, mode)
-        if (!loaded || loadError != null || isCreating(trail.id, mode)) return
-        val existing = packageFor(trail.id, mode)
-        if (existing != null && (existing.complete || existing.active || existing.deleting || existing.status == null)) return
-        errors.remove(identity)
-        if (existing != null) {
-            activate(existing)
+    private fun receiveStatus(item: Package, status: OfflineRegionStatus, revision: Long? = null) {
+        if (item !in packages) return
+        val active = status.downloadState == OfflineRegion.STATE_ACTIVE
+        val complete = status.isComplete && offlineComplete(status.completedResourceCount,
+            status.requiredResourceCount, status.isRequiredResourceCountPrecise)
+        if (!item.progress.report(active, complete, revision)) {
+            // Confirm an unexpected native stop before exposing Resume.
+            if (revision == null && !active && item.progress.decision.state == OfflineOperationState.DOWNLOADING) {
+                queryStatus(item)
+            }
             return
         }
-        creating.add(identity)
+        item.status = status
+        if (debugLogging) Log.d(TAG, "Region ${item.region.id}: ${item.progress.decision.state}, " +
+            "resources=${status.completedResourceCount}/${status.requiredResourceCount}")
+        if (complete) {
+            Log.i(TAG, "Complete: trail ${item.metadata?.trailId}, region ${item.region.id}, " +
+                "${status.completedTileCount} tiles, ${status.completedResourceSize} bytes")
+            stopNative(item)
+        }
+        changed()
+    }
+
+    private fun stopNative(item: Package) {
+        try {
+            item.region.setDownloadState(OfflineRegion.STATE_INACTIVE)
+        } catch (error: RuntimeException) {
+            Log.e(TAG, "Stopping region ${item.region.id}", error)
+        }
+    }
+
+    private fun fail(item: Package, message: String, technical: String, readFailure: Boolean = false) {
+        if (item !in packages || item.deleting || item.complete) return
+        Log.e(TAG, "${item.metadata?.mapType?.id} trail ${item.metadata?.trailId}, " +
+            "region ${item.region.id}: $technical")
+        val feedback = if (item.metadata == null && !readFailure)
+            "Unable to continue the operation on this unrecognized region." else message
+        item.progress.fail(feedback, readFailure)
+        stopNative(item)
+        changed()
+    }
+
+    private fun start(trail: Trail, identity: OfflineKey) {
+        attempts.begin(identity)
         changed()
         prepareWorker.execute {
             val prepared = runCatching {
@@ -191,33 +230,33 @@ class OfflineDownloads private constructor(context: Context) {
                 OfflineCorridor.build(track)
             }
             mainHandler.post {
-                if (identity !in creating) return@post
-                prepared.onSuccess { corridor -> createRegion(trail, mode, identity, corridor) }
+                prepared.onSuccess { corridor -> createRegion(trail, identity, corridor) }
                     .onFailure { error ->
                         Log.w(TAG, "Offline preflight rejected trail ${trail.id}", error)
-                        creating.remove(identity)
-                        errors[identity] = if (error is IllegalArgumentException)
+                        attempts.fail(identity, if (error is IllegalArgumentException)
                             error.message ?: "Invalid trail area." else
-                            "Unable to prepare offline coverage from the saved route."
+                            "Unable to prepare offline coverage from the saved route.")
                         changed()
                     }
             }
         }
     }
 
-    private fun createRegion(trail: Trail, mode: MapMode, identity: String,
+    private fun createRegion(trail: Trail, identity: OfflineKey,
         corridor: OfflineCorridor.Result) {
-        // One raster source and pixel ratio 1 preserve the exact bundled resource identity.
-        val definition = OfflineGeometryRegionDefinition(mode.styleUri, corridor.geometry,
-            OfflineCoverage.MIN_ZOOM.toDouble(), OfflineCoverage.MAX_ZOOM.toDouble(), 1f)
+        val mode = identity.mode
         val metadata = OfflineMetadata(trail.id, trail.name, System.currentTimeMillis(), mapType = mode)
         Log.i(TAG, "Creating ${mode.id} corridor for trail ${trail.id}: " +
             "${corridor.samples} samples, up to ${corridor.estimatedTiles} estimated tiles")
         try {
+            // One raster source and pixel ratio 1 preserve the exact bundled resource identity.
+            val definition = OfflineGeometryRegionDefinition(mode.styleUri, corridor.geometry,
+                OfflineCoverage.MIN_ZOOM.toDouble(), OfflineCoverage.MAX_ZOOM.toDouble(), 1f)
             manager.createOfflineRegion(definition, metadata.encode(), object : OfflineManager.CreateOfflineRegionCallback {
                 override fun onCreate(offlineRegion: OfflineRegion) {
-                    creating.remove(identity)
+                    libraryRevision++
                     val item = packages.firstOrNull { it.region.id == offlineRegion.id } ?: attach(offlineRegion, metadata)
+                    attempts.created(identity, item.progress)
                     activate(item)
                 }
                 override fun onError(error: String) = creationFailed(identity, error)
@@ -227,20 +266,17 @@ class OfflineDownloads private constructor(context: Context) {
         }
     }
 
-    private fun creationFailed(id: String, error: String) {
+    private fun creationFailed(id: OfflineKey, error: String) {
         Log.e(TAG, "Creating region for $id: $error")
-        creating.remove(id)
-        errors[id] = "Unable to create offline coverage. Check free storage and try again."
+        attempts.fail(id, "Unable to create offline coverage. Check free storage and try again.")
         changed()
     }
 
     private fun activate(item: Package) {
-        if (item !in packages || item.metadata == null || item.complete || item.active || item.deleting) return
-        item.error = null
-        item.stateRevision++
-        item.activationPending = true
+        val metadata = item.metadata ?: return
         try {
-            activateOfflineRegion(item.complete, item.metadata.mapType,
+            observe(item)
+            activateOfflineRegion(item.complete, metadata.mapType,
                 readAsset = { path -> appContext.assets.open(path).use { it.readBytes() } },
                 cacheResource = { uri, bytes ->
                     manager.putResourceWithUrl(uri, bytes, 0, 0, null, false)
@@ -248,49 +284,63 @@ class OfflineDownloads private constructor(context: Context) {
                 },
                 activate = {
                     item.region.setDownloadState(OfflineRegion.STATE_ACTIVE)
-                    item.active = true
-                    Log.i(TAG, "Requested STATE_ACTIVE: ${item.metadata?.mapType?.id} trail " +
-                        "${item.metadata?.trailId}, region ${item.region.id}")
+                    Log.i(TAG, "Requested STATE_ACTIVE: ${metadata.mapType.id} trail " +
+                        "${metadata.trailId}, region ${item.region.id}")
                 },
-                requestStatus = { queryStatus(item) })
+                requestStatus = { confirmTransition(item) })
         } catch (error: Exception) {
             fail(item, "Unable to start offline download. Tap Resume Download to try again.", error.toString())
         }
         changed()
     }
 
-    fun resume(item: Package) {
-        if (canResumeOffline(item.libraryState, item.metadata != null)) activate(item)
+    private fun pause(item: Package) {
+        try {
+            item.region.setDownloadState(OfflineRegion.STATE_INACTIVE)
+            confirmTransition(item)
+        } catch (error: RuntimeException) {
+            fail(item, "Unable to pause the download. Try resuming it.", error.toString())
+        }
+        changed()
     }
 
-    fun pause(item: Package) {
-        if (item !in packages || item.deleting) return
-        item.stateRevision++
-        item.active = false
-        item.activationPending = false
-        item.region.setDownloadState(OfflineRegion.STATE_INACTIVE)
+    private fun confirmTransition(item: Package) {
+        val revision = item.progress.revision
         queryStatus(item)
-        changed()
+        // A first read can still report the previous state. Paused regions may
+        // deliver no observer event, so request a fresh read and bound the wait.
+        mainHandler.postDelayed({
+            if (item in packages && item.progress.awaitingConfirmation(revision)) queryStatus(item)
+        }, 1_000L)
+        mainHandler.postDelayed({
+            if (item in packages && item.progress.awaitingConfirmation(revision)) {
+                fail(item, "Download change was not confirmed. Tap Resume Download to try again.", "State timeout")
+            }
+        }, 10_000L)
     }
 
-    fun delete(item: Package) {
-        if (item !in packages || item.deleting) return
-        pause(item)
-        item.deleting = true
+    internal fun delete(item: Package) {
+        if (item !in packages || !control(item).decision.canRemove || !item.progress.beginRemoval()) return
         changed()
-        item.region.delete(object : OfflineRegion.OfflineRegionDeleteCallback {
+        val callback = object : OfflineRegion.OfflineRegionDeleteCallback {
             override fun onDelete() {
+                libraryRevision++
                 packages.remove(item)
                 changed()
             }
             override fun onError(error: String) {
                 Log.e(TAG, "Deleting region ${item.region.id}: $error")
-                item.deleting = false
-                item.error = "Unable to remove offline coverage. Try again."
+                item.progress.fail("Unable to remove offline coverage. Try again.")
                 changed()
                 reload() // A region removed elsewhere may already be absent.
             }
-        })
+        }
+        try {
+            item.region.setDownloadState(OfflineRegion.STATE_INACTIVE)
+            item.region.delete(callback)
+        } catch (error: RuntimeException) {
+            callback.onError(error.toString())
+        }
     }
 
     companion object {
