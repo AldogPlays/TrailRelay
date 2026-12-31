@@ -21,6 +21,9 @@ for tool in aapt2 d8 zipalign apksigner; do
     [ -x "$sdk/build-tools/36.0.0/$tool" ] || fail "Install Android SDK Build Tools 36.0.0 (missing $tool)."
 done
 echo "Android SDK Build Tools 36.0.0 found"
+if ! "$sdk/build-tools/36.0.0/aapt2" version >/dev/null 2>&1; then
+    echo "Warning: Cannot run SDK aapt2. Check the host runtime or your Gradle tool override." >&2
+fi
 
 compiler=${JAVA_HOME:+$JAVA_HOME/bin/}javac
 case "$("$compiler" -version 2>&1)" in

@@ -8,7 +8,9 @@ import javax.imageio.ImageIO
 import org.json.JSONObject
 
 fun main() = checkUsgs { url ->
-    val connection = URI(url).toURL().openConnection() as HttpURLConnection
+    val uri = URI(url)
+    require(uri.scheme == "https" && uri.host != null) { "Expected an absolute HTTPS tile URL" }
+    val connection = uri.toURL().openConnection() as HttpURLConnection
     try {
         connection.connectTimeout = 10_000
         connection.readTimeout = 10_000
@@ -42,7 +44,8 @@ internal fun checkUsgs(fetch: (String) -> ByteArray) {
             val image = ImageIO.read(fetch(url).inputStream()) ?: throw IOException("Invalid image")
             if (image.width != 256 || image.height != 256) throw IOException("Unexpected image dimensions")
             println("OK $url")
-        } catch (e: IOException) {
+        } catch (e: Exception) {
+            // Bad URL templates and decoder errors must not hide other service failures.
             failures += "$url — ${e.message}"
         }
     }

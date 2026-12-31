@@ -26,21 +26,32 @@ echo jar >"$work/local sdk/platforms/android-37.0/android.jar"
 expect_failure "Build Tools 36.0.0" ./tools/doctor
 
 mkdir -p "$work/local sdk/build-tools/36.0.0"
-for tool in aapt2 d8 zipalign apksigner; do
+for tool in d8 zipalign apksigner; do
     ln -s /bin/sh "$work/local sdk/build-tools/36.0.0/$tool"
 done
+printf '%s\n' '#!/bin/sh' 'exit 1' >"$work/local sdk/build-tools/36.0.0/aapt2"
+chmod +x "$work/local sdk/build-tools/36.0.0/aapt2"
 expect_failure "JDK 17" env JAVA_HOME="$work/missing" ./tools/doctor
 
+export JAVA_HOME="$work/jdk"
+mkdir -p "$JAVA_HOME/bin"
+printf '%s\n' '#!/bin/sh' 'echo javac 17.0.20' >"$JAVA_HOME/bin/javac"
+chmod +x "$JAVA_HOME/bin/javac"
 printf '%s\n' '#!/bin/sh' 'echo "$@" >invocation' 'exit "${GRADLE_RESULT:-0}"' >gradlew
 chmod +x gradlew
-expect_failure "Gradle" env GRADLE_RESULT=1 ./tools/doctor
+expect_failure "Gradle could not configure" env GRADLE_RESULT=1 ./tools/doctor
+
+# An installed Android binary may still be unusable on this host.
+./tools/doctor >output 2>&1
+grep -Fq 'Cannot run SDK aapt2' output
 
 # The verification path must never request the live USGS task.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 export LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 git init --quiet
+tasks=':app:testDebugUnitTest :app:lintDebug :app:assembleDebug'
 ./tools/verify --offline
-grep -Fxq ':app:testDebugUnitTest :app:lintDebug :app:assembleDebug --offline' invocation
+grep -Fxq "$tasks --offline" invocation
 
 if GRADLE_RESULT=1 ./tools/verify; then
     echo "Verification ignored a failed build" >&2
@@ -63,7 +74,7 @@ head=$(git rev-parse HEAD)
 echo "refs/heads/test $head refs/heads/test $head" >refs
 echo none >invocation
 .githooks/pre-push origin <refs
-grep -Fxq ':app:testDebugUnitTest :app:lintDebug :app:assembleDebug' invocation
+grep -Fxq "$tasks" invocation
 if GRADLE_RESULT=1 .githooks/pre-push origin <refs; then
     echo "Hook allowed a failed build" >&2
     exit 1
@@ -74,7 +85,18 @@ git -c user.name=Test -c user.email=test@example.com commit -qam whitespace
 echo "refs/heads/test $(git rev-parse HEAD) refs/heads/test $head" >refs
 expect_failure 'trailing whitespace' .githooks/pre-push origin <refs
 
-echo 'local edit' >change
+# A new branch without a remote main must also check earlier outgoing commits.
+echo later >>change
+git -c user.name=Test -c user.email=test@example.com commit -qam later
+echo "refs/heads/test $(git rev-parse HEAD) refs/heads/test 0000000000000000000000000000000000000000" >refs
+expect_failure 'trailing whitespace' .githooks/pre-push origin <refs
+
 echo "refs/heads/test $(git rev-parse HEAD) refs/heads/test $(git rev-parse HEAD)" >refs
+git config status.showUntrackedFiles no
+echo '!Untracked.kt' >>.git/info/exclude
+echo 'class Untracked' >Untracked.kt
+expect_failure "clean working tree" .githooks/pre-push origin <refs
+echo 'Untracked.kt' >>.git/info/exclude
+echo 'local edit' >change
 expect_failure "clean working tree" .githooks/pre-push origin <refs
 echo "Command tests passed"

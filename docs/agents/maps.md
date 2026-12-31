@@ -34,7 +34,9 @@ before changing an asset name or what a download contains.
 - **Activation.** `OfflineActivation.kt` seeds the exact bundled style in
   MapLibre's cache for creation and resume. Keep the asset and URI aligned.
 - **Size and coverage.** `OfflineCorridor.kt` scales the tile estimate by the
-  mode's raster source count. Hybrid costs two tiles per grid cell. Check
+  mode's raster source count. Hybrid costs two tiles per grid cell. The
+  current limit rejects estimates of **5,500 tiles or more**, including
+  exactly 5,500. Check
   `OfflineCoverage.kt`, `OfflineLibraryState.kt` and the coverage overlay
   when changing package eligibility or zoom limits.
 

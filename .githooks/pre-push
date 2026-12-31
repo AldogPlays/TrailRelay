@@ -15,13 +15,14 @@ while read -r local_ref tip remote_ref old; do
             if base=$(git merge-base "refs/remotes/$1/main" "$tip" 2>/dev/null); then
                 git diff --check "$base" "$tip"
             else
-                git show --check --format= "$tip"
+                git log --check --format= "$tip" --not --remotes="$1"
             fi ;;
     esac
     verify=true
 done
 [ "$verify" = true ] || exit 0
-if [ -n "$(git status --porcelain)" ]; then
+changes=$(git status --porcelain --untracked-files=normal)
+if [ -n "$changes" ]; then
     echo "Verification requires a clean working tree so the build matches the push." >&2
     exit 1
 fi

@@ -29,7 +29,8 @@ Mention unrelated improvements separately.
 - Keep USGS / The National Map as the only basemap provider unless explicitly
   requested. Use MapLibre offline regions for tile storage.
 - Keep GPX canonical, originals in app-private files and metadata in
-  SQLiteOpenHelper. Prefer a valid local GPX before any Community network fetch.
+  SQLiteOpenHelper. When a valid local GPX exists, use it immediately and
+  never fetch Community GPX for map display.
   Keep Route Files and Offline Map Packages independently usable and removable.
 - Community uses a static catalog. No backend, accounts, authentication,
   upload API or required user keys. Explain why built-in capabilities fall

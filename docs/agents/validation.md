@@ -17,9 +17,11 @@ for SDK installation, the optional hook and the expected debug APK.
 | Release preparation | Also run `./gradlew :app:assembleRelease` and follow [releasing](../releasing.md). |
 
 With cached dependencies, `./tools/verify --offline` keeps Gradle offline.
-If a native tool fails despite passing the installation check, inspect the
-first failing executable and its host runtime. Use a compatible Android SDK
-environment. Keep local SDK paths, native tool overrides and caches out of Git.
+The diagnostic tries `aapt2 version` from the SDK. On hosts such as NixOS,
+an executable can exist but fail to load its native libraries. A warning
+here calls for checking the host runtime. Gradle can use a separate AAPT2,
+so confirm the actual build with `./tools/verify`. Keep local SDK paths,
+native tool overrides and caches out of Git.
 
 [The lint baseline](../../app/lint-baseline.xml) records five existing errors
 in themes, row comparisons and image tinting. New errors fail verification.

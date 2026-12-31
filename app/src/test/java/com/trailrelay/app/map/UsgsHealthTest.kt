@@ -9,6 +9,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UsgsHealthTest {
+    @Test fun malformedUrlDoesNotHideOtherServiceFailures() {
+        val error = assertThrows(IllegalStateException::class.java) {
+            checkUsgs { url ->
+                if ("USGSImageryOnly" in url) throw java.net.URISyntaxException(url, "Invalid template")
+                throw java.io.IOException("HTTP 503")
+            }
+        }
+        val message = error.message.orEmpty()
+        assertTrue(message.lines().any { "USGSImageryOnly" in it && "Invalid template" in it })
+        assertTrue(message.lines().any { "USGSTopo" in it && "HTTP 503" in it })
+    }
+
     @Test fun errorPagesAndMissingServicesAreReportedTogether() {
         val error = assertThrows(IllegalStateException::class.java) {
             checkUsgs { url ->
