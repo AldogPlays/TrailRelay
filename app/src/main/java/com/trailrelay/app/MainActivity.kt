@@ -11,6 +11,7 @@ import android.content.ActivityNotFoundException
 import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Handler
@@ -28,6 +29,7 @@ import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.edit
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -43,6 +45,7 @@ import com.trailrelay.app.location.SpeedFix
 import com.trailrelay.app.map.TrailMap
 import com.trailrelay.app.map.MapOrientation
 import com.trailrelay.app.map.MapMode
+import com.trailrelay.app.map.MapWarning
 import com.trailrelay.app.map.MapSelection
 import com.trailrelay.app.map.MapSelectionState
 import com.trailrelay.app.map.RouteOperation
@@ -120,7 +123,22 @@ class MainActivity : AppCompatActivity() {
     }
     private var resumed = false
     private var locationStatus: Int? = null
-    private var mapStatus: Int? = null
+    private var mapWarning: MapWarning? = null
+    private var mapMessage = ""
+    private var mapDialog: AlertDialog? = null
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    private var hasInternet = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onLost(network: Network) {
+            hasInternet = false
+            renderStatus()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            renderStatus()
+        }
+    }
     private var permissionRequested = false
     private var orientation = MapOrientation.NORTH_UP
     private var mapMode = MapMode.AERIAL
@@ -200,10 +218,14 @@ class MainActivity : AppCompatActivity() {
         orientation = MapOrientation.fromPreference(getSharedPreferences(SettingsActivity.PREFERENCES, MODE_PRIVATE)
             .getString(ORIENTATION_PREFERENCE, null))
         mapMode = MapMode.selected(this)
-        trailMap = TrailMap(this, mapView, savedInstanceState, activityStarted, mapMode) {
-            mapStatus = it
+        trailMap = TrailMap(this, mapView, savedInstanceState, activityStarted, mapMode, onLocationError = {
+            locationStatus = R.string.location_failed
+            renderStatus()
+        }) {
+            mapWarning = it
             renderStatus()
         }
+        findViewById<View>(R.id.network_status).setOnClickListener { showMapStatus() }
         trailMap.setOrientation(orientation)
         trailMap.loadStyle(mapMode)
         renderOrientation()
@@ -251,12 +273,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             renderOrientation()
-        }
-        findViewById<View>(R.id.network_status).setOnClickListener {
-            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.map_source_status).setMessage(R.string.map_source_unavailable)
-                .setPositiveButton(R.string.retry_map) { _, _ -> trailMap.retryStyle() }
-                .setNegativeButton(android.R.string.ok, null).show()
         }
         findViewById<ImageButton>(R.id.recenter).setOnClickListener {
             if (!location.hasPermission()) requestLocation() else {
@@ -569,6 +585,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderCard() {
         renderTrailPosition()
         renderOrientation()
+        renderStatus()
         val current = selection.selection
         selectionBack.isEnabled = current != null
         mapShell.setSelectionVisible(current != null)
@@ -691,7 +708,6 @@ class MainActivity : AppCompatActivity() {
             renderCard()
         }
         mapShell.refreshContentHeight()
-        renderStatus()
     }
 
     private fun requestLocation() {
@@ -712,16 +728,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderStatus() {
-        val network = getSystemService(ConnectivityManager::class.java)
-        val hasInternet = network.getNetworkCapabilities(network.activeNetwork)
-            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         val coverageWarning = selection.trail?.takeIf { !hasInternet &&
             offline.loaded && offline.loadError == null && offline.packageFor(it.id, mapMode)?.complete != true }
             ?.let { getString(R.string.map_coverage_unavailable, getString(mapMode.label)) }
         status.text = listOfNotNull(locationStatus).map(::getString).joinToString("\n")
         status.visibility = if (status.text.isBlank()) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.network_status).visibility = if (mapStatus != null || coverageWarning != null)
-            View.VISIBLE else View.GONE
+        val message = listOfNotNull(mapWarning?.let { getString(it.message) }, coverageWarning).joinToString("\n\n")
+        if (message == mapMessage) return
+        mapMessage = message
+        mapDialog?.dismiss()
+        findViewById<View>(R.id.network_status).apply {
+            visibility = if (message.isEmpty()) View.GONE else View.VISIBLE
+            contentDescription = message
+        }
+    }
+
+    private fun showMapStatus() {
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.map_source_status).setMessage(mapMessage)
+            .setNegativeButton(android.R.string.ok, null)
+        if (mapWarning != null) {
+            dialog.setPositiveButton(R.string.retry_map) { _, _ -> trailMap.retryStyle() }
+        }
+        mapDialog = dialog.setOnDismissListener { if (mapDialog === it) mapDialog = null }.show()
     }
 
     private fun renderOrientation() {
@@ -873,6 +902,9 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         mapView.onStart()
+        hasInternet = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        connectivity.registerDefaultNetworkCallback(networkCallback, speedHandler)
         offline.listeners.add(offlineListener)
         offline.refresh()
         refreshBrowse()
@@ -907,6 +939,7 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onStop() {
         offline.listeners.remove(offlineListener)
+        connectivity.unregisterNetworkCallback(networkCallback)
         speedHandler.removeCallbacks(offlineRender)
         offlineRenderPending = false
         mapView.onStop()
@@ -922,6 +955,7 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }
     override fun onDestroy() {
+        mapDialog?.dismiss()
         speedHandler.removeCallbacks(offlineRender)
         ++browseRequest
         selection.clear()

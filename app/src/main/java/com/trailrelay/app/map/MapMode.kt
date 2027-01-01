@@ -19,10 +19,3 @@ enum class MapMode(val id: String, val label: Int, val styleUri: String,
             SettingsActivity.PREFERENCES, Context.MODE_PRIVATE).getString(PREFERENCE, null))
     }
 }
-
-/** A request identity also guards callbacks from superseded asynchronous style loads. */
-internal class MapModeRequests {
-    private var generation = 0
-    fun next(): Int = ++generation
-    fun isCurrent(request: Int): Boolean = request == generation
-}

@@ -11,7 +11,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.trailrelay.app.Perf
-import com.trailrelay.app.R
 import com.trailrelay.app.location.ForegroundLocation
 import com.trailrelay.app.trails.GpxTrack
 import com.trailrelay.app.trails.Trail
@@ -36,19 +35,22 @@ import org.maplibre.android.style.layers.PropertyFactory.*
 import org.maplibre.android.style.expressions.Expression
 
 /** Map styling, location display, and deliberately simple camera following. */
-class TrailMap(
+internal class TrailMap(
     private val context: Context,
     private val view: MapView,
     state: Bundle?,
     private val activityStarted: Long,
     initialMode: MapMode,
-    private val onError: (Int?) -> Unit,
+    private val onLocationError: () -> Unit,
+    onWarning: (MapWarning?) -> Unit,
 ) {
     private var map: MapLibreMap? = null
     private var style: Style? = null
     private var locationStyle: Style? = null
     private var mode = initialMode
-    private val styleRequests = MapModeRequests()
+    private val handler = Handler(Looper.getMainLooper())
+    private val styleRequests = MapModeRequests({ delay, task -> handler.postDelayed(task, delay) }, onWarning)
+    private var removeStyleListeners: (() -> Unit)? = null
     private var locationAllowed = false
     private var latest: Location? = null
     private var compassEngine: CompassEngine? = null
@@ -111,8 +113,6 @@ class TrailMap(
     private var preparedOverlay: OverlayGeometry? = null
     private var renderedStyle: Style? = null
     private var renderedOverlay: OverlayGeometry? = null
-    private var loadingMode: MapMode? = null
-    private var mapErrorReported = false
     private var overlayRefreshPosted = false
     private val overlayRefresh = Runnable { overlayRefreshPosted = false; renderTrails() }
     var onTrailTap: ((List<String>) -> Unit)? = null
@@ -123,42 +123,8 @@ class TrailMap(
     private var destroyed = false
     private var offlineTrailId: String? = null
     private var trailCameraUntouched = false
-    private val handler = Handler(Looper.getMainLooper())
-    private val tileTimeout = Runnable {
-        Log.w(TAG, "No USGS map tile loaded within 30 seconds")
-        reportMapError()
-    }
 
     init {
-        view.addOnRenderErrorListener {
-            Log.e(TAG, "MapLibre renderer reported an error")
-            reportMapError()
-        }
-        view.addOnTileActionListener { operation, x, y, z, _, _, source ->
-            if (style != null && source in mode.rasterSourceIds) {
-                if (operation == TileOperation.Error) {
-                    reportMapError()
-                } else if (operation == TileOperation.LoadFromNetwork ||
-                    operation == TileOperation.LoadFromCache) {
-                    handler.post {
-                        if (!destroyed) {
-                            handler.removeCallbacks(tileTimeout)
-                        }
-                    }
-                }
-            }
-        }
-        view.addOnDidFinishLoadingMapListener {
-            if (!destroyed && style != null) {
-                handler.removeCallbacks(tileTimeout)
-                mapErrorReported = false
-                onError(null)
-            }
-        }
-        view.addOnDidFailLoadingMapListener { message ->
-            Log.e(TAG, "USGS map load failed: $message")
-            reportMapError()
-        }
         view.getMapAsync { ready ->
             if (!destroyed) {
                 map = ready
@@ -198,16 +164,6 @@ class TrailMap(
         }
     }
 
-    private fun reportMapError() {
-        handler.post {
-            if (!destroyed && !mapErrorReported) {
-                mapErrorReported = true
-                Log.w(TAG, "USGS map source unavailable")
-                onError(R.string.map_failed)
-            }
-        }
-    }
-
     fun loadStyle(requestedMode: MapMode = mode) {
         if (mode != requestedMode) {
             ++coverageDefinitionRequest
@@ -219,45 +175,63 @@ class TrailMap(
         }
         mode = requestedMode
         val ready = map ?: return
-        if (loadingMode == requestedMode || style?.uri == requestedMode.styleUri) return
-        loadingMode = requestedMode
-        val styleStarted = Perf.start()
-        val request = styleRequests.next()
-        if (request > 1) {
-            fitTrailPending = false
-            trailCameraUntouched = false
-        }
-        style = null
-        handler.removeCallbacks(tileTimeout)
-        handler.postDelayed(tileTimeout, 30_000)
-        ready.setStyle(Style.Builder().fromUri(requestedMode.styleUri)) { loaded ->
-            if (!destroyed && (!styleRequests.isCurrent(request) || loaded.uri != requestedMode.styleUri)) {
-                if (ready.style === loaded) {
-                    loadingMode = null
-                    loadStyle(mode)
-                }
-            } else if (!destroyed) {
-                loadingMode = null
-                style = loaded
-                renderedStyle = null
-                Perf.end("style_ready", styleStarted, "mode=${requestedMode.id} request=$request")
-                if (request == 1) Perf.end("activity_to_style", activityStarted)
-                Log.i(TAG, "Bundled USGS ${requestedMode.id} style loaded")
-                mapErrorReported = false
-                onError(null)
-                updateLocationComponent()
-                renderCoverage()
-                renderTrails()
-                if (request == 1) fitSelectedTrail()
-                latest?.let(::showLocation)
-            }
-        }
+        styleRequests.start(mode)?.let { loadStyle(ready, it) }
     }
 
     fun retryStyle() {
-        if (loadingMode != null) return
+        val ready = map ?: return
+        styleRequests.retry()?.let { loadStyle(ready, it) }
+    }
+
+    private fun loadStyle(ready: MapLibreMap, request: MapModeRequests.Request) {
+        val styleStarted = Perf.start()
+        // Keep an explicit trail opening queued until it fits or a camera gesture cancels it.
+        if (!request.initial && !fitTrailPending) trailCameraUntouched = false
         style = null
-        loadStyle(mode)
+        listenForMapEvents(request)
+        ready.setStyle(Style.Builder().fromUri(request.mode.styleUri)) { loaded ->
+            if (destroyed || ready.style !== loaded || !request.styleLoaded(loaded.uri)) return@setStyle
+            style = loaded
+            renderedStyle = null
+            Perf.end("style_ready", styleStarted, "mode=${request.mode.id}")
+            if (request.initial) Perf.end("activity_to_style", activityStarted)
+            Log.i(TAG, "Bundled USGS ${request.mode.id} style loaded")
+            updateLocationComponent()
+            renderCoverage()
+            renderTrails()
+            fitSelectedTrail()
+            latest?.let(::showLocation)
+        }
+    }
+
+    // Capture the request before crossing the main-thread queue, including on same-mode retries.
+    private fun listenForMapEvents(request: MapModeRequests.Request) {
+        removeStyleListeners?.invoke()
+        val tiles = MapView.OnTileActionListener { operation, x, y, z, _, _, source ->
+            when (operation) {
+                TileOperation.LoadFromNetwork, TileOperation.LoadFromCache ->
+                    handler.post { if (!destroyed) request.tileLoaded(source) }
+                TileOperation.Error ->
+                    handler.post { if (!destroyed) request.tileFailed(source, TileCoordinate(z, x, y)) }
+                else -> Unit
+            }
+        }.also(view::addOnTileActionListener)
+        val failure = MapView.OnDidFailLoadingMapListener { message ->
+            Log.e(TAG, "USGS map load failed: $message")
+            handler.post { if (!destroyed) request.styleFailed() }
+        }.also(view::addOnDidFailLoadingMapListener)
+        val renderError = MapView.OnRenderErrorListener {
+            handler.post { if (!destroyed) request.renderFailed() }
+        }.also(view::addOnRenderErrorListener)
+        val finished = MapView.OnDidFinishRenderingMapListener { fullyRendered ->
+            if (fullyRendered) handler.post { if (!destroyed) request.mapFinished() }
+        }.also(view::addOnDidFinishRenderingMapListener)
+        removeStyleListeners = {
+            view.removeOnTileActionListener(tiles)
+            view.removeOnDidFailLoadingMapListener(failure)
+            view.removeOnRenderErrorListener(renderError)
+            view.removeOnDidFinishRenderingMapListener(finished)
+        }
     }
 
     fun showTrail(trail: Trail, track: GpxTrack, fit: Boolean = true) {
@@ -373,11 +347,12 @@ class TrailMap(
     }
 
     private fun fitSelectedTrail() {
-        if (!fitTrailPending || style == null) return
+        if (!fitTrailPending) return
+        val loaded = style ?: return
         val ready = map ?: return
         val trail = selectedTrail?.first ?: return
         view.post {
-            if (!destroyed && fitTrailPending && selectedTrail?.first?.id == trail.id) {
+            if (!destroyed && style === loaded && fitTrailPending && selectedTrail?.first?.id == trail.id) {
                 fitTrailPending = false
                 if (trail.minLatitude == trail.maxLatitude && trail.minLongitude == trail.maxLongitude) {
                     ready.moveCamera(CameraUpdateFactory.newLatLngZoom(
@@ -589,7 +564,7 @@ class TrailMap(
             }
         } catch (error: RuntimeException) {
             Log.e(TAG, "Location indicator initialization failed", error)
-            onError(R.string.location_failed)
+            onLocationError()
         }
     }
 
@@ -650,6 +625,7 @@ class TrailMap(
     fun destroy() {
         pauseCompass()
         destroyed = true
+        removeStyleListeners?.invoke()
         overlayWorker.shutdownNow()
         coverageWorker.shutdownNow()
         handler.removeCallbacksAndMessages(null)

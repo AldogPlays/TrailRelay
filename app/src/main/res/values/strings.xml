@@ -30,8 +30,9 @@
     <string name="location_disabled">Location is unavailable. Enable Location in phone settings; TrailRelay will retry automatically.</string>
     <string name="location_waiting">Waiting for your location. A clear view of the sky can help.</string>
     <string name="location_failed">Unable to obtain location. Tap recenter to retry.</string>
-    <string name="map_failed">Online USGS tiles unavailable</string>
-    <string name="map_source_unavailable">Online USGS tiles are unavailable. Downloaded offline maps may still work.</string>
+    <string name="map_failed">The map couldn’t be displayed. Retry to reload the current map.</string>
+    <string name="map_stalled">The map hasn’t finished loading after 30 seconds. Check your connection or retry.</string>
+    <string name="map_source_unavailable">A USGS map source is unavailable. Downloaded offline maps may still work.</string>
     <string name="map_source_status">Map source status</string>
     <string name="retry_map">Retry map</string>
     <string name="heading_offset">Heading offset</string>
